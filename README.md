@@ -7,10 +7,12 @@ MiniBanana OS is an experimental, keypad-first Linux system for the Nokia 8110 4
 ## Features
 
 - Retro fullscreen terminal UI with pixel-style icons, softkeys and physical keypad navigation.
-- Multi-tap text entry, local contacts, phone and messaging interfaces, battery and connection status.
-- Manual modem control: cellular services are disabled at boot.
+- Configurable fullscreen TUI lock: short power press or keypad-cover closure blanks the backlight; opening the cover or pressing power wakes the lock screen. Settings > Lock screen offers a numeric 4–8 digit PIN, independent cover/power triggers and a locked-screen timeout (no default credential). This is not system-wide authentication.
+- Multi-tap text entry, local contacts, phone and messaging interfaces, battery and numeric WLAN/primary-SIM reception in a dual-slot status header (unavailable and unverified VoLTE values are marked unknown).
+- Manual modem control: OFF at every boot; the modem menu exposes only Enable modem while off, and SIM selection, radio modes and operator selection while on.
+- Verbose command results use a compact 12-pixel Terminus font when supported; menus, lock screen and the root terminal retain their original fonts.
 - WLAN management, on-demand mobile hotspot, conditional WLAN repeating and IPv4 USB tethering.
-- Local Linux terminal and public-key-only root SSH over USB.
+- Local Linux terminal and public-key-only root SSH over USB. Device status > SSH fingerprint shows the full ED25519 SHA-256 host-key fingerprint for verification without the phone terminal.
 - Alpine-based ARMv7 userspace, OpenRC and the inherited patched Linux 6.12.1-msm8916 kernel.
 - Native Linux-host image builder without Docker or QEMU, with a numbered shell-menu fallback on the phone.
 
@@ -63,7 +65,7 @@ The normal installation workflow targets userdata only. Installing a ROM replace
 ## Security and limitations
 
 - USB SSH is key-only; the builder installs the owner's public key and the toolkit does not patch SSH configuration.
-- Physical access grants access to the local root terminal; there is no local PIN.
+- Physical access grants access to the local root terminal; the TUI PIN is not a system-wide access control.
 - Factory modem storage remains read-only through the RMTFS configuration.
 - Cellular and sharing services are disabled at boot. SIM registration, calls and audio, SMS, mobile data, live sharing and the new image's physical boot and rendering still require hardware verification.
 - This is an experimental system, not a validated daily-use or recovery OS. Do not depend on it for essential or emergency communication.

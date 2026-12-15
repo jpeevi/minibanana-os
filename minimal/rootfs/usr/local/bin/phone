@@ -7,7 +7,8 @@ usage() {
 wifi scan | connect SSID | disconnect | on | off | status
 call NUMBER | calls | answer CALL_ID | hangup CALL_ID
 sms NUMBER | inbox | inbox SMS_ID
-network on | off | scan | select MCCMNC | auto | mode 2g|3g|4g|2g3g|auto | status
+network on | off | scan | select MCCMNC | auto | mode 2g|3g|4g|2g3g|2g4g|auto | status
+sim select 1|2
 data on APN | off | status
 signal | battery | contacts list|add NAME NUMBER|find NAME
 phone audio-reset | phone help
@@ -80,18 +81,30 @@ sms)
     id=$(printf '%s\n' "$result" | sed -n 's|.*/org/freedesktop/ModemManager1/SMS/\([0-9][0-9]*\).*|\1|p')
     objid "$id"; mmcli -s "$id" --send;;
 inbox) case $# in 0) modem; mmcli -m "$mid" --messaging-list-sms;; 1) objid "$1"; mmcli -s "$1";; *) fail 'Use inbox [SMS_ID].';; esac;;
+sim)
+    [ "$(minimal-modem status)" = ON ] || fail 'Enable modem first.'
+    needargs "$#" 2; [ "$1" = select ] || fail 'Use phone sim select 1|2.'
+    case "$2" in 1|2) :;; *) fail 'Invalid SIM slot.';; esac
+    modem; mmcli -m "$mid" --set-primary-sim-slot="$2" --timeout=120;;
 network)
+    # The new UI commands never query a stopped modem stack. Keep legacy CLI behavior.
+    case "${1:-status}:${2:-}" in
+        scan-list:*|mode:2g4g) [ "$(minimal-modem status)" = ON ] || fail 'Enable modem first.';;
+    esac
     modem
     case ${1:-status} in
     on) needargs "$#" 1; mmcli -m "$mid" --enable;;
     off) needargs "$#" 1; mmcli -m "$mid" --disable;;
     scan) needargs "$#" 1; mmcli -m "$mid" --3gpp-scan --timeout=180;;
+    scan-list) needargs "$#" 1; LC_ALL=C mmcli -m "$mid" --3gpp-scan -K --timeout=180;;
     select) needargs "$#" 2; case "$2" in *[!0-9]*) fail 'Invalid MCCMNC.';; esac; case ${#2} in 5|6) :;; *) fail 'Use a 5- or 6-digit MCCMNC.';; esac; mmcli -m "$mid" --3gpp-register-in-operator="$2" --timeout=120;;
     auto) needargs "$#" 1; mmcli -m "$mid" --3gpp-register-home --timeout=120;;
     mode) needargs "$#" 2
-        case "$2" in 2g|3g|4g) allowed=$2;; 2g3g) allowed='2g|3g';; auto) allowed='2g|3g|4g';; *) fail 'Invalid mode.';; esac
+        case "$2" in 2g|3g|4g) allowed=$2;; 2g3g) allowed='2g|3g';; 2g4g) allowed='2g|4g';; auto) allowed='2g|3g|4g';; *) fail 'Invalid mode.';; esac
         mmcli -m "$mid" --set-allowed-modes="$allowed"
-        /usr/libexec/msm-modem-uim-selection set-radio-mode "$2";;
+        # The inherited preference helper has no 2g4g value. Do not map
+        # it to auto (which includes 3G) or claim persistent support.
+        if [ "$2" != 2g4g ]; then /usr/libexec/msm-modem-uim-selection set-radio-mode "$2"; fi;;
     status) mmcli -m "$mid";;
     *) fail 'Use phone help.';; esac;;
 data)

@@ -25,6 +25,7 @@ case "$*" in
   *--voice-create-call=*) echo 'Successfully created new call: /org/freedesktop/ModemManager1/Call/4';;
   *--messaging-create-sms=*) echo 'Successfully created new SMS: /org/freedesktop/ModemManager1/SMS/9';;
   '-o 4 --start') [ "${MOCK_CALL_FAIL:-0}" = 0 ];;
+  *--set-primary-sim-slot=*|*--set-allowed-modes=*|*--3gpp-scan*) [ "${MOCK_NETWORK_FAIL:-0}" = 0 ];;
   *) :;;
 esac
 MOCK
@@ -106,6 +107,20 @@ service msm8909-modem-wwan-port stop
 service rmtfs stop
 ORDER
 cmp "$LOG" "$TMP/order"
+# New CLI dispatch, off-state guard and propagation of modem rejection.
+: > "$LOG"
+if phone sim select 1 || network mode 2g4g || network scan-list; then exit 1; fi
+[ ! -s "$LOG" ]
+minimal-modem on
+phone sim select 2
+grep -Fxq 'mmcli -m 7 --set-primary-sim-slot=2 --timeout=120' "$LOG"
+network mode 2g4g
+grep -Fxq 'mmcli -m 7 --set-allowed-modes=2g|4g' "$LOG"
+network scan-list
+grep -Fxq 'mmcli -m 7 --3gpp-scan -K --timeout=180' "$LOG"
+if phone sim select 3 || MOCK_MODEM=two phone sim select 1 || MOCK_NETWORK_FAIL=1 phone sim select 2 || MOCK_NETWORK_FAIL=1 network mode 2g4g || MOCK_NETWORK_FAIL=1 network scan-list; then exit 1; fi
+minimal-modem off
+printf 'PASS: primary SIM selection, combined radio mode, scan dispatch, offline guard and failure propagation.\n'
 [ "$(cat "$MINIMAL_REMOTEPROC_ROOT/remoteproc1/state")" = running ]
 if MOCK_FAIL=modemmanager:start minimal-modem on; then echo 'Start failure swallowed' >&2; exit 1; fi
 [ "$(minimal-modem status)" = OFF ]
@@ -176,6 +191,10 @@ for layout in regular relative absolute; do
     grep -Fxq 'MiniBanana OS' "$ROOTFS/etc/issue"
 done
 printf 'PASS: MiniBanana identity and unchanged base release ID/version.\n'
+
+# Test compact font parsing and restoration without a real VT ioctl.
+${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror "$BASE/minimal/tests/font.c" -Wl,--wrap=ioctl,--wrap=isatty,--wrap=popen,--wrap=pclose -o "$TMP/font-test"
+"$TMP/font-test"
 
 # Exercise the new fullscreen terminal layer with an isolated PTY.
 ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror -static "$BASE/minimal/src/tui.c" -o "$TMP/tui"
