@@ -46,7 +46,9 @@ install -m 0444 "$KEY" "$A/minimal-key.pub"
 # Static ARM hard-float ELF avoids adding a compiler or glibc to the phone.
 arm-linux-gnueabihf-gcc -std=gnu11 -Os -Wall -Wextra -Werror -static \
   "$BASE/minimal/src/keypad.c" -o "$A/minimal-keypad"
-chmod 0755 "$A/minimal-keypad"
+arm-linux-gnueabihf-gcc -std=gnu11 -Os -Wall -Wextra -Werror -static \
+  "$BASE/minimal/src/tui.c" -o "$A/minimal-tui"
+chmod 0755 "$A/minimal-keypad" "$A/minimal-tui"
 mkdir -p "$A/bananarchy" "$A/images" "$A/proc" "$A/dev" "$A/tmp" "$A/rootfs"
 chmod 1777 "$A/tmp"
 # No access to host disks, USB devices or the host's full /dev tree.

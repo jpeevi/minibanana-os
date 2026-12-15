@@ -19,7 +19,7 @@
 
 ## Experimental minimal phone profile (Nokia 8110 4G)
 
-This separate, console-only Argon profile boots into a cleared BusyBox terminal with no X11, Wayland or desktop. The `minimal/` tree provides multi-tap keypad input and phone commands for Wi-Fi, cellular operator selection, calls, SMS, data, signal, battery and local contacts. Build it on x86_64 Ubuntu without Docker using `rebuild-minimal.sh`; see [MINIMAL.md](./MINIMAL.md) for dependencies, command reference, security and testing. The original Bananarchy image build is unchanged. This experimental profile is not the verified public release: SIM, cellular voice/audio, Wi-Fi, keypad and new image boot still require hardware verification.
+This separate, console-only Argon profile boots into a retro fullscreen keypad TUI with regular-weight monospace font, pixel-style console icons, consistent unnumbered menu spacing, softkeys, input-mode indicators and no X11, Wayland or desktop. The cellular modem stack is manual (off at boot), with an on-demand toggle; terminal access remains available. Connectivity includes on-demand mobile-to-WLAN hotspot, conditional WLAN repeating, and IPv4 USB tethering; hardware support is not yet verified. The `minimal/` tree provides multi-tap keypad input and phone commands for WLAN, cellular operator selection, calls, SMS, data, signal, battery and local contacts. Build it on x86_64 Ubuntu without Docker using `rebuild-minimal.sh`; see [MINIMAL.md](./MINIMAL.md) for dependencies, command reference, security and testing. The original Bananarchy image build is unchanged. This experimental profile is not the verified public release: SIM, cellular voice/audio, Wi-Fi, keypad and new image boot still require hardware verification.
 
 ## Supported devices
 

@@ -6,7 +6,7 @@ dbus-monitor --system \
   "type='signal',sender='org.freedesktop.ModemManager1',interface='org.freedesktop.ModemManager1.Modem.Messaging',member='Added'" |
 while IFS= read -r line; do
   case "$line" in
-    'signal '*'; member=CallAdded') printf '\a\r\n[Call event: calls]\r\n' > /dev/tty1;;
-    'signal '*'; member=Added') printf '\a\r\n[SMS event: inbox]\r\n' > /dev/tty1;;
+    'signal '*'; member=CallAdded') printf 'CALL\n' > /run/minimal-notification.tmp && mv /run/minimal-notification.tmp /run/minimal-notification;;
+    'signal '*'; member=Added') printf 'SMS\n' > /run/minimal-notification.tmp && mv /run/minimal-notification.tmp /run/minimal-notification;;
   esac
 done

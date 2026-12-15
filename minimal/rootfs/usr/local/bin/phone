@@ -55,6 +55,9 @@ wifi)
     case ${1:-status} in
     scan) needargs "$#" 1; nmcli device wifi list --rescan yes ifname wlan0;;
     connect) needargs "$#" 2; nmcli --ask device wifi connect "$2" ifname wlan0;;
+    connect-stdin) needargs "$#" 2; IFS= read -r password || fail 'Password input missing.'
+        if [ -n "$password" ]; then nmcli --wait 45 device wifi connect "$2" password "$password" ifname wlan0
+        else nmcli --wait 45 device wifi connect "$2" ifname wlan0; fi;;
     disconnect) needargs "$#" 1; nmcli device disconnect wlan0;;
     on|off) needargs "$#" 1; nmcli radio wifi "$1";;
     status) nmcli -f GENERAL,IP4,IP6 device show wlan0;;

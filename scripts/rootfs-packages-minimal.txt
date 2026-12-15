@@ -30,3 +30,10 @@ wireless-regdb
 alsa-utils
 q6voiced
 soc-qcom-msm8916-ucm
+
+# Explicit on-demand WLAN/USB IPv4 sharing; no boot services.
+font-terminus
+iw
+hostapd
+dnsmasq
+nftables

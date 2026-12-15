@@ -64,6 +64,7 @@ cp -a "$REPO/minimal/rootfs/." "$ROOTFS/"
 chown -R 0:0 "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin"
 chown 0:0 "$ROOTFS/etc/init.d/minimal-keypad" "$ROOTFS/etc/init.d/minimal-notify"
 install -m755 /minimal-keypad "$ROOTFS/usr/local/sbin/minimal-keypad"
+install -m755 /minimal-tui "$ROOTFS/usr/local/sbin/minimal-tui"
 for name in wifi call calls answer hangup sms inbox network data signal battery contacts help; do
   ln -sfn phone "$ROOTFS/usr/local/bin/$name"
 done
@@ -251,7 +252,13 @@ enable() {
 # which in turn needs fsck/root. Seed entropy before first-boot SSH keygen.
 enable sysinit procfs sysfs devfs dmesg msm-firmware-loader udev udev-trigger udev-settle
 enable boot root fsck localmount seedrng bootmisc hostname loopback modules msm-firmware-loader-unpack sysctl tmpfs
-enable default dbus rmtfs msm8909-modem-wwan-port msm-modem-uim-selection modemmanager networkmanager sshd q6voiced minimal-keypad minimal-notify
+enable default dbus networkmanager sshd minimal-keypad
+# RMTFS owns modem remoteproc power via -s. Keep the entire cellular
+# stack manual, including package-provided runlevel links elsewhere.
+for svc in rmtfs msm8909-modem-wwan-port msm-modem-uim-selection modemmanager q6voiced minimal-notify; do
+  [ -x "$ROOTFS/etc/init.d/$svc" ] || { echo "Missing manual service: $svc" >&2; exit 1; }
+  find "$ROOTFS/etc/runlevels" -mindepth 2 -maxdepth 2 -type l -name "$svc" -delete
+done
 # Keep SSH independent of the potentially slow cellular setup, as before.
 # OpenRC logs the boot/default runlevels after devfs is available. The log
 # lives on the root filesystem so it can be inspected after a failed boot.
@@ -259,15 +266,20 @@ mkdir -p "$ROOTFS/var/log"
 printf '%s\n' 'rc_parallel="YES"' 'rc_logger="YES"' 'rc_log_path="/var/log/rc.log"' >> "$ROOTFS/etc/rc.conf"
 enable shutdown killprocs mount-ro savecache
 # Fail before building images if required services are not in their runlevels.
-for spec in sysinit:procfs sysinit:sysfs sysinit:devfs boot:root boot:fsck boot:localmount boot:seedrng boot:bootmisc boot:tmpfs default:sshd default:minimal-keypad default:minimal-notify default:q6voiced; do
+for spec in sysinit:procfs sysinit:sysfs sysinit:devfs boot:root boot:fsck boot:localmount boot:seedrng boot:bootmisc boot:tmpfs default:sshd default:minimal-keypad default:networkmanager; do
   level=${spec%%:*}; svc=${spec#*:}
   [ "$(readlink "$ROOTFS/etc/runlevels/$level/$svc")" = "/etc/init.d/$svc" ] &&
     [ -x "$ROOTFS/etc/init.d/$svc" ] || { echo "Invalid OpenRC service: $spec" >&2; exit 1; }
 done
 # Catch missing dependencies before generating images.
-for binary in /bin/busybox /usr/sbin/ModemManager /usr/bin/mmcli /usr/bin/qmicli /usr/sbin/sshd /usr/bin/nmcli /usr/bin/amixer /usr/bin/dbus-monitor /usr/local/bin/phone /usr/local/sbin/minimal-keypad; do
+for binary in /bin/busybox /usr/sbin/ModemManager /usr/bin/mmcli /usr/bin/qmicli /usr/sbin/sshd /usr/bin/nmcli /usr/bin/amixer /usr/bin/dbus-monitor /usr/local/bin/phone /usr/local/sbin/minimal-keypad /usr/local/sbin/minimal-tui /usr/local/sbin/minimal-menu /usr/local/sbin/minimal-modem /usr/local/sbin/minimal-sharing /usr/local/sbin/minimal-reboot; do
   [ -x "$ROOTFS$binary" ] || { echo "Missing runtime binary: $binary" >&2; exit 1; }
 done
+# Sharing dependencies and regular console font must survive the image build.
+for binary in iw hostapd dnsmasq nft; do
+  [ -x "$ROOTFS/usr/sbin/$binary" ] || [ -x "$ROOTFS/sbin/$binary" ] || [ -x "$ROOTFS/usr/bin/$binary" ] || { echo "Missing sharing tool: $binary" >&2; exit 1; }
+done
+[ -r "$ROOTFS/usr/share/consolefonts/ter-118n.psf.gz" ] || { echo 'Missing regular Terminus console font' >&2; exit 1; }
 if [ ! -f "$ROOTFS/usr/lib/ModemManager/libmm-plugin-qcom-soc.so" ] && ! grep -qaF mm_builtin_plugins_load "$ROOTFS/usr/sbin/ModemManager"; then
   echo 'Missing Qualcomm SoC ModemManager plugin' >&2; exit 1
 fi

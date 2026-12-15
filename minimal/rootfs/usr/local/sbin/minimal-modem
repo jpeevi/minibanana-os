@@ -1,0 +1,73 @@
+#!/bin/sh
+# Argon only. RMTFS -s owns MSS remoteproc start/stop; never touch WCNSS or NV.
+set -u
+services='rmtfs msm8909-modem-wwan-port msm-modem-uim-selection modemmanager q6voiced minimal-notify'
+reverse='minimal-notify q6voiced modemmanager msm-modem-uim-selection msm8909-modem-wwan-port rmtfs'
+running() { rc-service "$1" status >/dev/null 2>&1; }
+state() {
+    for p in "${MINIMAL_REMOTEPROC_ROOT:-/sys/class/remoteproc}"/remoteproc*; do
+        [ -r "$p/name" ] || continue
+        [ "$(cat "$p/name")" = 4080000.remoteproc ] || continue
+        cat "$p/state" && return
+    done
+    printf 'unknown\n'
+}
+status() {
+    s=$(state)
+    if [ "$s" = running ]; then
+        for svc in $services; do if ! running "$svc"; then echo PARTIAL; return; fi; done
+        echo ON
+    elif [ "$s" = offline ]; then
+        for svc in $services; do if running "$svc"; then echo PARTIAL; return; fi; done
+        echo OFF
+    elif [ "$s" = unknown ]; then echo UNKNOWN
+    else echo PARTIAL
+    fi
+}
+stop_stack() {
+    # Reverse dependency order. Stop if a dependent service refuses to stop.
+    for svc in $reverse; do
+        rc-service "$svc" stop || return 1
+    done
+}
+wait_state() {
+    i=0
+    while [ "$i" -lt 10 ]; do
+        [ "$(state)" = "$1" ] && return 0
+        sleep 1; i=$((i+1))
+    done
+    [ "$(state)" = "$1" ]
+}
+cmd=${1:-status}
+case "$cmd" in status) status; exit;; on|off|toggle) ;; *) echo 'Usage: minimal-modem status|on|off|toggle' >&2; exit 2;; esac
+# Serialize physical-menu and SSH requests. Lock is cleared on reboot.
+lock=${MINIMAL_MODEM_LOCK:-/run/minimal-modem.lock}
+mkdir "$lock" 2>/dev/null || { echo 'Modem operation already active (or stale lock).' >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+if [ "$cmd" = toggle ]; then
+    case $(status) in OFF) cmd=on;; ON|PARTIAL) cmd=off;; *) echo 'Modem state unknown; check device.' >&2; exit 1;; esac
+fi
+case "$cmd" in
+on)
+    if [ "$(status)" = ON ]; then echo 'Modem already on.'; exit 0; fi
+    echo 'Starting cellular services...'
+    for svc in $services; do
+        if ! rc-service "$svc" start; then
+            echo "Failed: $svc. Stopping stack." >&2
+            stop_stack || :; exit 1
+        fi
+    done
+    if ! wait_state running || [ "$(status)" != ON ]; then
+        echo 'Modem did not reach running state. Stopping stack.' >&2
+        stop_stack || :; exit 1
+    fi
+    echo 'Modem ON (registration pending).';;
+off)
+    echo 'Stopping cellular services...'
+    if ! stop_stack || ! wait_state offline || [ "$(status)" != OFF ]; then
+        echo 'Modem shutdown not verified; check status.' >&2; exit 1
+    fi
+    echo 'Modem OFF.';;
+esac

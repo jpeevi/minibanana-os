@@ -5,4 +5,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PS1='~ # '
 cd /root || exit 1
 printf '\033[2J\033[H\033[?25h'
-exec /bin/ash -i
+if [ -x /usr/local/sbin/minimal-tui ]; then
+    /usr/local/sbin/minimal-tui && exit 0
+fi
+exec /usr/local/sbin/minimal-menu

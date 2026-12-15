@@ -1,0 +1,189 @@
+#!/bin/sh
+# IPv4 only. One sharing session at a time; never change USB gadget/profile.
+set -eu
+export LC_ALL=C
+umask 077
+r=${MINIMAL_SHARING_RUN:-/run/minimal-sharing}
+forward=${MINIMAL_SHARING_FORWARD:-/proc/sys/net/ipv4/ip_forward}
+proc=${MINIMAL_SHARING_PROC:-/proc}
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+readval() { cat "$r/$1" 2>/dev/null || :; }
+route_dev() { ip -4 route get 1.1.1.1 2>/dev/null | awk 'NR==1 {for(i=1;i<NF;i++)if($i=="dev"){print $(i+1);exit}}'; }
+valid_dev() { case "$1" in ''|*[!a-zA-Z0-9_.-]*) return 1;; esac; }
+stop_pid() {
+    [ -f "$r/$1.pid" ] || return 0
+    pid=$(cat "$r/$1.pid"); case "$pid" in ''|*[!0-9]*) return 1;; esac
+    if [ -r "$proc/$pid/comm" ] && [ "$(cat "$proc/$pid/comm")" = "$1" ]; then
+        kill "$pid" || return 1
+        i=0; while [ -r "$proc/$pid/comm" ] && [ "$(cat "$proc/$pid/comm")" = "$1" ] && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
+        [ ! -r "$proc/$pid/comm" ] || [ "$(cat "$proc/$pid/comm")" != "$1" ] || return 1
+    fi
+    rm -f "$r/$1.pid"
+}
+restore_usb() {
+    [ -f "$r/restore-dhcp" ] || return 0
+    if ! pidof unudhcpd >/dev/null 2>&1; then
+        # Same server/client pair as the initramfs; do not touch the IP or gadget.
+        unudhcpd -i usb0 -s 172.16.42.1 -c 172.16.42.2 </dev/null >/dev/null 2>&1 &
+        sleep 1
+        pidof unudhcpd >/dev/null 2>&1 || return 1
+    fi
+    rm -f "$r/restore-dhcp"
+}
+cleanup() {
+    result=0
+    stop_pid dnsmasq || result=1
+    stop_pid hostapd || result=1
+    if [ -f "$r/forward" ]; then
+        if cat "$r/forward" > "$forward"; then rm -f "$r/forward"; else result=1; fi
+    fi
+    if [ -f "$r/firewall" ] && [ "$result" = 0 ]; then
+        if nft delete table inet minimal_sharing; then rm -f "$r/firewall"; else result=1; fi
+    fi
+    case $(readval mode) in
+        mobile)
+            if [ -f "$r/ap-address" ]; then if ! ip -4 -o addr show dev wlan0 | grep -Fq "192.168.50.1/24" || ip addr del 192.168.50.1/24 dev wlan0; then rm -f "$r/ap-address"; else result=1; fi; fi
+            if [ -f "$r/unmanaged" ]; then
+                if nmcli device set wlan0 managed yes; then rm -f "$r/unmanaged"; else result=1; fi
+            fi
+            previous=$(readval previous)
+            if [ -n "$previous" ]; then if nmcli --wait 20 connection up uuid "$previous" ifname wlan0; then rm -f "$r/previous"; else result=1; fi; fi;;
+        repeater) if [ -f "$r/virtual" ]; then if iw dev wlanap0 del; then rm -f "$r/virtual"; else result=1; fi; fi;;
+        usb) restore_usb || result=1;;
+    esac
+    rm -f "$r/hostapd.conf"
+    if [ "$result" = 0 ]; then rm -f "$r"/*; else echo 'Sharing cleanup incomplete; retry Stop sharing.' >&2; fi
+    return "$result"
+}
+status() {
+    if [ ! -f "$r/mode" ]; then echo 'Sharing OFF'; return; fi
+    m=$(readval mode); u=$(readval upstream); d=$(readval downstream)
+    printf 'Mode: %s\nUpstream: %s\nClient link: %s\n' "$m" "$u" "$d"
+    if [ -f "$r/active" ] && [ "$(route_dev)" = "$u" ] && nft list table inet minimal_sharing >/dev/null 2>&1 && [ "$(cat "$forward")" = 1 ]; then
+        if [ "$m" = usb ] || { iw dev "$d" info 2>/dev/null | grep -q 'type AP' && [ "$(cat "$proc/$(readval hostapd.pid)/comm" 2>/dev/null || :)" = hostapd ]; }; then
+            pid=$(readval dnsmasq.pid)
+            if [ -n "$pid" ] && [ "$(cat "$proc/$pid/comm" 2>/dev/null || :)" = dnsmasq ]; then echo 'Sharing ON (IPv4; internet untested)'; return; fi
+        fi
+    fi
+    echo 'Sharing PARTIAL / upstream unavailable'
+}
+cmd=${1:-status}
+case "$cmd" in status) status; exit;; mobile|repeater|usb|off) ;; *) fail 'Use minimal-sharing mobile SSID|repeater SSID|usb|off|status';; esac
+mkdir -p "$r"
+lock="$r.lock"
+mkdir "$lock" 2>/dev/null || fail 'Sharing operation already active.'
+rollback=0
+finish() { rc=$?; trap - EXIT; if [ "$rollback" = 1 ]; then cleanup || :; fi; rmdir "$lock"; exit "$rc"; }
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+if [ "$cmd" = off ]; then cleanup; echo 'Sharing OFF'; exit; fi
+[ ! -e "$r/mode" ] || fail 'Stop current sharing first.'
+for bin in nft ip dnsmasq nmcli; do command -v "$bin" >/dev/null || fail "Missing $bin"; done
+[ -w "$forward" ] || fail 'IPv4 forwarding unavailable.'
+u=$(route_dev); valid_dev "$u" || fail 'Connect an IPv4 internet source first.'
+case "$cmd" in
+mobile) case "$u" in wwan*|rmnet*) ;; *) fail 'Connect mobile data and make it the default route first.';; esac;;
+repeater) [ "$u" = wlan0 ] || fail 'Connect WLAN to an upstream network first.';;
+usb) case "$u" in wlan0|wwan*|rmnet*) ;; *) fail 'Connect mobile data or WLAN first.';; esac;;
+esac
+# Avoid changing anything if the selected interface cannot support the mode.
+if [ "$cmd" != usb ]; then
+    [ "$#" = 2 ] || fail 'Hotspot name required.'
+    ssid=$2; [ -n "$ssid" ] && [ "${#ssid}" -le 32 ] || fail 'SSID must be 1-32 bytes.'
+    case "$ssid" in *[![:print:]]*) fail 'Invalid SSID.';; esac
+    IFS= read -r pass || fail 'Password required on stdin.'
+    [ "${#pass}" -ge 8 ] && [ "${#pass}" -le 63 ] || fail 'Password must be 8-63 ASCII characters.'
+    case "$pass" in *[![:print:]]*) fail 'Invalid password.';; esac
+    command -v iw >/dev/null && command -v hostapd >/dev/null || fail 'Missing AP tools.'
+    caps=$(iw list) || fail 'Cannot read WLAN capabilities.'
+    printf '%s\n' "$caps" | grep -Eq '^[[:space:]]*\* AP$' || fail 'WLAN driver does not report AP support.'
+    if [ "$cmd" = repeater ]; then
+        # Match both interface types within one advertised combination.
+        printf '%s\n' "$caps" | awk '/valid interface combinations:/{v=1;next} v && /\* #\{/{if(s~/managed/ && s~/(^|[ ,{])AP([ ,}]|$)/ && s~/total <= [2-9]/)ok=1;s=$0;next} v{s=s " " $0} END{if(s~/managed/ && s~/(^|[ ,{])AP([ ,}]|$)/ && s~/total <= [2-9]/)ok=1;exit !ok}' || fail 'Driver does not advertise concurrent station + AP.'
+        freq=$(iw dev wlan0 link | awk '$1=="freq:"{print $2;exit}')
+        case "$freq" in ''|*[!0-9]*) fail 'WLAN station channel unavailable.';; esac
+        [ "$freq" -ge 2412 ] && [ "$freq" -le 2472 ] || fail 'Repeater currently supports 2.4 GHz only.'
+        channel=$(((freq-2407)/5)); d=wlanap0
+        if ip link show dev "$d" >/dev/null 2>&1; then fail 'Repeater interface already exists.'; fi
+    else channel=6; d=wlan0; fi
+    addr=192.168.50.1; net=192.168.50.0/24; range=192.168.50.10,192.168.50.100,255.255.255.0,1h
+    # A directly connected route to this subnet would conflict with AP clients.
+    if { ip -4 route show match "$net"; ip -4 route show root "$net"; } | grep -Ev '^(default|[[:space:]]*$)' | grep -q .; then fail 'Hotspot subnet conflicts with existing network.'; fi
+else
+    d=usb0; addr=172.16.42.1; net=172.16.42.0/24
+    prefix=$(ip -4 -o addr show dev usb0 | awk '$4 ~ /^172\.16\.42\.1\// {split($4,a,"/");print a[2];exit}')
+    case "$prefix" in 16) mask=255.255.0.0;; 24) mask=255.255.255.0;; *) fail 'USB diagnostic address is unavailable.';; esac
+    range=172.16.42.2,172.16.42.2,$mask,1h
+fi
+valid_dev "$d" || fail 'Invalid client interface.'
+if nft list table inet minimal_sharing >/dev/null 2>&1; then fail 'Sharing firewall already exists; inspect before starting.'; fi
+printf '%s\n' "$cmd" > "$r/mode"; printf '%s\n' "$u" > "$r/upstream"; printf '%s\n' "$d" > "$r/downstream"; rollback=1
+cat "$forward" > "$r/forward"
+case $(readval forward) in 0) policy=drop;; 1) policy=accept;; *) fail 'Unexpected forwarding state.';; esac
+# Prepare isolated firewall before enabling forwarding. Only the chosen
+# upstream is permitted; block peer access to unrelated phone services.
+nft -f - <<EOF
+ table inet minimal_sharing {
+  chain input { type filter hook input priority -5; policy accept;
+   iifname "$d" udp dport { 53, 67 } accept
+   iifname "$d" tcp dport 53 accept
+   $(if [ "$cmd" = usb ]; then echo 'iifname "usb0" ip saddr 172.16.42.0/24 tcp dport 22 accept'; echo 'iifname "usb0" ip saddr 172.16.42.0/24 icmp type echo-request accept'; fi)
+   iifname "$d" drop
+  }
+  chain forward { type filter hook forward priority -5; policy $policy;
+   iifname "$d" oifname "$u" ip saddr $net ct state { new, established, related } accept
+   iifname "$u" oifname "$d" ip daddr $net ct state { established, related } accept
+   iifname "$d" drop
+   oifname "$d" drop
+  }
+  chain postrouting { type nat hook postrouting priority srcnat; policy accept;
+   iifname "$d" oifname "$u" ip saddr $net masquerade
+  }
+ }
+EOF
+touch "$r/firewall"
+if [ "$cmd" = mobile ]; then
+    nmcli -g GENERAL.CON-UUID device show wlan0 > "$r/previous" || :
+    [ "$(readval previous)" != '--' ] || : > "$r/previous"
+    nmcli device set wlan0 managed no; touch "$r/unmanaged"
+elif [ "$cmd" = repeater ]; then
+    iw dev wlan0 interface add "$d" type __ap; touch "$r/virtual"
+    nmcli device set "$d" managed no
+fi
+if [ "$cmd" != usb ]; then
+    # Encode SSID; no passphrase in argv/logs.
+    # hostapd accepts wpa_passphrase as literal config text (not shell).
+    hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+    cat > "$r/hostapd.conf" <<EOF
+interface=$d
+driver=nl80211
+ssid2=$hex
+hw_mode=g
+channel=$channel
+ap_isolate=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$pass
+EOF
+    unset pass
+    hostapd -B -P "$r/hostapd.pid" "$r/hostapd.conf" >/dev/null 2>&1 || fail 'WLAN AP start failed (driver/firmware/channel).'
+    rm -f "$r/hostapd.conf"
+    iw dev "$d" info | grep -q 'type AP' || fail 'AP interface did not become active.'
+    ip link set "$d" up
+    ip addr add "$addr/24" dev "$d"; touch "$r/ap-address"
+else
+    if pidof unudhcpd >/dev/null 2>&1; then
+        touch "$r/restore-dhcp"; killall unudhcpd
+        i=0; while pidof unudhcpd >/dev/null 2>&1 && [ "$i" -lt 5 ]; do sleep 1; i=$((i+1)); done
+        if pidof unudhcpd >/dev/null 2>&1; then fail 'Diagnostic DHCP server did not stop.'; fi
+    fi
+fi
+[ "$(route_dev)" = "$u" ] || fail 'Upstream route changed; sharing rolled back.'
+# Explicit router/DNS options. Keep USB address and client lease unchanged.
+dnsmasq --conf-file=/dev/null --interface="$d" --bind-interfaces --except-interface=lo --listen-address="$addr" --dhcp-range="$range" --dhcp-option="option:router,$addr" --dhcp-option="option:dns-server,$addr" --dhcp-leasefile="$r/leases" --pid-file="$r/dnsmasq.pid" --log-facility=/dev/null || fail 'DHCP/DNS start failed.'
+printf '1\n' > "$forward"
+touch "$r/active"; rollback=0
+printf 'Sharing started.\n%s\nIPv4 only.\n' "$addr"
+[ "$cmd" != usb ] || echo 'Renew USB client DHCP if needed.'

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Use the bundled Argon PON reboot-mode driver, then normal init shutdown.
+set -eu
+[ "$#" -eq 1 ] && [ "$1" = fastboot ] || { echo 'Usage: minimal-reboot fastboot' >&2; exit 2; }
+param=/sys/module/leds_msm8905_torch/parameters/next_reboot_mode
+if [ ! -w "$param" ]; then
+    modprobe leds-msm8905-torch || { echo 'Cannot load reboot-mode driver.' >&2; exit 1; }
+fi
+[ -w "$param" ] || { echo 'Fastboot reboot mode unavailable.' >&2; exit 1; }
+# The driver recognizes bootloader, not recovery. Do not guess a cookie or
+# write a raw partition. A regular reboot lets init stop services first.
+printf '%s\n' bootloader > "$param" || { echo 'Cannot set Fastboot mode.' >&2; exit 1; }
+if ! reboot; then
+    printf '\n' > "$param" || echo 'Could not clear reboot mode.' >&2
+    echo 'Reboot request failed.' >&2
+    exit 1
+fi

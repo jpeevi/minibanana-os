@@ -1,0 +1,126 @@
+#!/bin/sh
+# 30-column framebuffer console. All operations return here; SSH is separate.
+mode() { killall "-$1" minimal-keypad 2>/dev/null || :; }
+clear_screen() { printf '\033[2J\033[H'; }
+heading() { clear_screen; printf 'BANANARCHY\n%s\n------------------------------\n' "$1"; }
+choose() { mode USR1; printf '\nSelect + OK: '; IFS= read -r choice; }
+ask() { mode "$1"; printf '%s: ' "$2"; IFS= read -r value && [ -n "$value" ]; }
+num() { ask USR1 "$1"; }
+words() { ask USR2 "$1"; }
+pause() { mode USR1; printf '\nPress OK to return: '; IFS= read -r ignored; }
+run() { "$@" || printf '\nOperation failed.\n'; pause; }
+cellular() {
+    if [ "$(minimal-modem status)" = ON ]; then return 0; fi
+    echo 'Turn modem on from main menu.'; pause; return 1
+}
+phone_menu() {
+    while :; do
+        heading Phone
+        printf '%s\n' '1. Dial number' '2. Active calls' '3. Answer call' '4. Hang up' '5. Network' '6. Mobile data' '0. Back'
+        choose || return
+        case "$choice" in
+        1) cellular && num 'Number (# changes mode)' && run phone call "$value";;
+        2) cellular && run phone calls;;
+        3) cellular && num 'Call ID' && run phone answer "$value";;
+        4) cellular && num 'Call ID' && run phone hangup "$value";;
+        5) cellular && network_menu;; 6) cellular && data_menu;; 0) return;; esac
+    done
+}
+messages_menu() {
+    while :; do
+        heading Messages
+        printf '%s\n' '1. Inbox' '2. Read message' '3. Send message' '0. Back'
+        choose || return
+        case "$choice" in
+        1) cellular && run phone inbox;;
+        2) cellular && num 'Message ID' && run phone inbox "$value";;
+        3) if cellular && num 'Number (# changes mode)'; then mode USR2; run phone sms "$value"; fi;;
+        0) return;; esac
+    done
+}
+contacts_menu() {
+    while :; do
+        heading Contacts
+        printf '%s\n' '1. List' '2. Add' '3. Find' '0. Back'
+        choose || return
+        case "$choice" in
+        1) run phone contacts list;;
+        2) if words Name; then name=$value; num 'Number (# changes mode)' && run phone contacts add "$name" "$value"; fi;;
+        3) words Name && run phone contacts find "$value";; 0) return;; esac
+    done
+}
+wifi_menu() {
+    while :; do
+        heading WLAN
+        printf '%s\n' '1. Scan' '2. Connect' '3. Disconnect' '4. Status' '5. WLAN on' '6. WLAN off' '0. Back'
+        choose || return
+        case "$choice" in
+        1) run phone wifi scan;;
+        2) words SSID && run phone wifi connect "$value";;
+        3) run phone wifi disconnect;; 4) run phone wifi status;;
+        5) run phone wifi on;; 6) run phone wifi off;; 0) return;; esac
+    done
+}
+network_menu() {
+    while :; do
+        heading Network
+        printf '%s\n' '1. Status' '2. Scan operators' '3. Select operator' '4. Automatic registration' '5. Enable radio' '6. Disable radio' '7. Radio mode' '0. Back'
+        choose || return
+        case "$choice" in
+        1) run phone network status;; 2) run phone network scan;;
+        3) num MCCMNC && run phone network select "$value";;
+        4) run phone network auto;; 5) run phone network on;; 6) run phone network off;;
+        7) heading 'Radio mode'; printf '%s\n' '1. 2G' '2. 3G' '3. 4G' '4. 2G/3G' '5. Auto' '0. Back'; choose || return
+           case "$choice" in 1) run phone network mode 2g;; 2) run phone network mode 3g;; 3) run phone network mode 4g;; 4) run phone network mode 2g3g;; 5) run phone network mode auto;; esac;;
+        0) return;; esac
+    done
+}
+data_menu() {
+    while :; do
+        heading 'Mobile data'
+        printf '%s\n' '1. Connect' '2. Disconnect' '3. Status' '0. Back'
+        choose || return
+        case "$choice" in 1) words APN && run phone data on "$value";; 2) run phone data off;; 3) run phone data status;; 0) return;; esac
+    done
+}
+status_menu() {
+    heading 'Device status'
+    printf 'Modem: %s\n' "$(minimal-modem status)"
+    phone battery
+    uptime
+    if [ "$(minimal-modem status)" = ON ]; then phone signal || :; fi
+    pause
+}
+settings_menu() {
+    while :; do
+        heading Settings
+        printf '%s\n' '1. Keypad help' '2. Phone command help' '0. Back'
+        choose || return
+        case "$choice" in
+        1) heading 'Keypad help'; printf '%s\n' 'Numbers: select + OK' '#: abc / ABC / 123 / Abc' '0 + OK: back' 'Call key: interrupt' 'Text: multi-tap'; pause;;
+        2) run phone help;; 0) return;; esac
+    done
+}
+power_menu() {
+    heading Power
+    printf '%s\n' '1. Reboot' '2. Power off' '0. Back'
+    choose || return
+    case "$choice" in
+    1) action=reboot;; 2) action=poweroff;; *) return;; esac
+    printf '1. Confirm %s\n0. Cancel\n' "$action"
+    choose && [ "$choice" = 1 ] && run "$action"
+}
+# An interrupted command returns to the menu; EOF exits to getty.
+trap ':' INT
+while :; do
+    heading 'Main menu'
+    printf '%s\n' '1. Phone' '2. Messages' '3. Contacts' '4. WLAN'
+    printf '5. Modem [%s]\n' "$(minimal-modem status)"
+    printf '%s\n' '6. Device status' '7. Settings' '8. Terminal' '9. Power'
+    choose || exit 0
+    case "$choice" in
+    1) phone_menu;; 2) messages_menu;; 3) contacts_menu;; 4) wifi_menu;;
+    5) heading Modem; run minimal-modem toggle;; 6) status_menu;; 7) settings_menu;;
+    8) clear_screen; mode USR2; printf 'Type exit to return to menu.\n'; /bin/ash -i;;
+    9) power_menu;; esac
+done
