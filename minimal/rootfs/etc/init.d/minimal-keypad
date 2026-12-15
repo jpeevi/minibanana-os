@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Argon multi-tap keyboard for the Linux console"
+command=/usr/local/sbin/minimal-keypad
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=5
+depend() { need devfs; after udev-settle modules; }

@@ -1,0 +1,7 @@
+#!/sbin/openrc-run
+description="Terminal notifications for modem call and SMS events"
+command=/usr/local/sbin/minimal-notify
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=5
+depend() { need dbus; after modemmanager; }

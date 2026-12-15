@@ -1,0 +1,117 @@
+#!/bin/sh
+# Single modem/one Wi-Fi device on Argon; refuse ambiguous modem selection.
+set -eu
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+wifi scan | connect SSID | disconnect | on | off | status
+call NUMBER | calls | answer CALL_ID | hangup CALL_ID
+sms NUMBER | inbox | inbox SMS_ID
+network on | off | scan | select MCCMNC | auto | mode 2g|3g|4g|2g3g|auto | status
+data on APN | off | status
+signal | battery | contacts list|add NAME NUMBER|find NAME
+phone audio-reset | phone help
+HELP
+}
+modem() {
+    listing=$(mmcli -L) || fail 'ModemManager query failed.'
+    ids=$(printf '%s\n' "$listing" | sed -n 's|.*/org/freedesktop/ModemManager1/Modem/\([0-9][0-9]*\).*|\1|p')
+    set -- $ids
+    [ "$#" -eq 1 ] || fail 'Expected one modem; check mmcli -L and SIM.'
+    mid=$1
+}
+number() { case "$1" in ''|*[!+0-9]*) fail 'Use a phone number containing digits and optional leading +.';; esac; case "${1#+}" in ''|*+*) fail 'Invalid phone number.';; esac; }
+objid() { case "$1" in ''|*[!0-9]*) fail 'Use a numeric object ID from calls or inbox.';; esac; }
+needargs() { [ "$1" -eq "$2" ] || fail 'Incorrect arguments; run phone help.'; }
+audio_on() {
+    # Same analog routes as Bananarchy's sxmo_modemaudio.sh, without PulseAudio/X11.
+    amixer -c 0 -s >/dev/null <<'MIX'
+cset name='RX1 MIX1 INP1' 'RX1'
+cset name='RDAC2 MUX' 'RX1'
+cset name='EAR_S' 1
+cset name='RX1 Digital Volume' 84
+cset name='DEC1 MUX' 'ADC1'
+cset name='CIC1 MUX' 'AMIC'
+cset name='ADC1 Volume' 8
+cset name='TX1 Digital Volume' 88
+cset name='PRI_MI2S_RX Voice Mixer VoiceMMode1' 1
+cset name='VoiceMMode1 Capture Mixer TERT_MI2S_TX' 1
+cset name='RX1 Mute Switch' 0
+MIX
+}
+audio_off() {
+    amixer -c 0 -s >/dev/null <<'MIX'
+cset name='PRI_MI2S_RX Voice Mixer VoiceMMode1' 0
+cset name='VoiceMMode1 Capture Mixer TERT_MI2S_TX' 0
+cset name='EAR_S' 0
+cset name='RX1 Digital Volume' 0
+cset name='DEC1 MUX' 'ZERO'
+MIX
+}
+cmd=${0##*/}; if [ "$cmd" = phone ]; then cmd=${1:-help}; [ "$#" -eq 0 ] || shift; fi
+case "$cmd" in
+help) usage;;
+wifi)
+    case ${1:-status} in
+    scan) needargs "$#" 1; nmcli device wifi list --rescan yes ifname wlan0;;
+    connect) needargs "$#" 2; nmcli --ask device wifi connect "$2" ifname wlan0;;
+    disconnect) needargs "$#" 1; nmcli device disconnect wlan0;;
+    on|off) needargs "$#" 1; nmcli radio wifi "$1";;
+    status) nmcli -f GENERAL,IP4,IP6 device show wlan0;;
+    *) fail 'Use phone help.';; esac;;
+calls) modem; mmcli -m "$mid" --voice-list-calls;;
+call)
+    needargs "$#" 1; number "$1"; modem
+    result=$(mmcli -m "$mid" --voice-create-call="number=$1") || fail 'Call creation failed.'
+    id=$(printf '%s\n' "$result" | sed -n 's|.*/org/freedesktop/ModemManager1/Call/\([0-9][0-9]*\).*|\1|p')
+    objid "$id"; audio_on || { audio_off || :; mmcli -m "$mid" --voice-delete-call="$id" >&2 || :; fail 'Audio setup failed.'; }
+    mmcli -o "$id" --start || { audio_off || :; mmcli -m "$mid" --voice-delete-call="$id" >&2 || :; exit 1; };;
+answer) needargs "$#" 1; objid "$1"; audio_on || { audio_off || :; fail 'Audio setup failed.'; }; mmcli -o "$1" --accept || { audio_off || :; exit 1; };;
+hangup) needargs "$#" 1; objid "$1"; mmcli -o "$1" --hangup; audio_off;;
+sms)
+    needargs "$#" 1; number "$1"; modem
+    umask 077; tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT HUP INT TERM
+    printf 'Enter message (one line): ' >&2; IFS= read -r text; [ -n "$text" ] || fail 'Empty message.'
+    printf '%s' "$text" > "$tmp"
+    result=$(mmcli -m "$mid" --messaging-create-sms="number=$1" --messaging-create-sms-with-text="$tmp") || fail 'SMS creation failed.'
+    id=$(printf '%s\n' "$result" | sed -n 's|.*/org/freedesktop/ModemManager1/SMS/\([0-9][0-9]*\).*|\1|p')
+    objid "$id"; mmcli -s "$id" --send;;
+inbox) case $# in 0) modem; mmcli -m "$mid" --messaging-list-sms;; 1) objid "$1"; mmcli -s "$1";; *) fail 'Use inbox [SMS_ID].';; esac;;
+network)
+    modem
+    case ${1:-status} in
+    on) needargs "$#" 1; mmcli -m "$mid" --enable;;
+    off) needargs "$#" 1; mmcli -m "$mid" --disable;;
+    scan) needargs "$#" 1; mmcli -m "$mid" --3gpp-scan --timeout=180;;
+    select) needargs "$#" 2; case "$2" in *[!0-9]*) fail 'Invalid MCCMNC.';; esac; case ${#2} in 5|6) :;; *) fail 'Use a 5- or 6-digit MCCMNC.';; esac; mmcli -m "$mid" --3gpp-register-in-operator="$2" --timeout=120;;
+    auto) needargs "$#" 1; mmcli -m "$mid" --3gpp-register-home --timeout=120;;
+    mode) needargs "$#" 2
+        case "$2" in 2g|3g|4g) allowed=$2;; 2g3g) allowed='2g|3g';; auto) allowed='2g|3g|4g';; *) fail 'Invalid mode.';; esac
+        mmcli -m "$mid" --set-allowed-modes="$allowed"
+        /usr/libexec/msm-modem-uim-selection set-radio-mode "$2";;
+    status) mmcli -m "$mid";;
+    *) fail 'Use phone help.';; esac;;
+data)
+    case ${1:-status} in
+    on) needargs "$#" 2; case "$2" in ''|*[!a-zA-Z0-9._-]*) fail 'Invalid APN.';; esac
+        if nmcli -t -f NAME connection show | grep -Fxq minimal-cellular; then
+            nmcli connection modify minimal-cellular gsm.apn "$2" connection.autoconnect no
+        else
+            nmcli connection add type gsm ifname '*' con-name minimal-cellular apn "$2" connection.autoconnect no
+        fi
+        nmcli --wait 90 connection up minimal-cellular;;
+    off) needargs "$#" 1; nmcli connection down minimal-cellular;;
+    status) nmcli connection show --active;;
+    *) fail 'Use phone help.';; esac;;
+audio-reset) needargs "$#" 0; audio_off;;
+signal) modem; mmcli -m "$mid" -K | grep -E 'signal-quality|access-technologies|registration-state';;
+battery) for p in /sys/class/power_supply/*; do [ "$(cat "$p/type" 2>/dev/null)" = Battery ] || continue; for a in capacity status; do [ ! -r "$p/$a" ] || printf '%s: %s\n' "$a" "$(cat "$p/$a")"; done; done;;
+contacts)
+    umask 077; dir="$HOME/.local/share/minimal-phone"; mkdir -p "$dir"; db="$dir/contacts.tsv"; touch "$db"
+    case ${1:-list} in
+    list) cat "$db";;
+    find) needargs "$#" 2; grep -iF -- "$2" "$db";;
+    add) needargs "$#" 3; number "$3"; case "$2" in ''|*[![:print:]]*) fail 'Invalid contact name.';; esac; printf '%s\t%s\n' "$2" "$3" >> "$db";;
+    *) fail 'Use phone help.';; esac;;
+*) fail 'Unknown command; run phone help.';;
+esac

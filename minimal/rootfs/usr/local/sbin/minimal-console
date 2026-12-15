@@ -1,0 +1,8 @@
+#!/bin/sh
+# Local physical console only; SSH continues to use public-key authentication.
+export HOME=/root USER=root LOGNAME=root TERM=linux
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PS1='~ # '
+cd /root || exit 1
+printf '\033[2J\033[H\033[?25h'
+exec /bin/ash -i

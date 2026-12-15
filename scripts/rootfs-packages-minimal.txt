@@ -1,0 +1,32 @@
+# Argon minimal profile: no Sxmo, X11, browser or applications.
+alpine-base
+postmarketos-base
+postmarketos-base-nofde
+postmarketos-mkinitfs
+linux-postmarketos-qcom-msm8916
+soc-qcom-msm8909
+soc-qcom-msm8909-modem
+soc-qcom-msm8909-modem-openrc
+soc-qcom-msm8916
+soc-qcom-msm8916-rproc
+soc-qcom-msm8916-rproc-openrc
+msm-firmware-loader
+msm-firmware-loader-openrc
+msm-firmware-loader-wcnss
+modemmanager
+qmi-utils
+networkmanager
+networkmanager-openrc
+iproute2
+openssh
+openssh-server-pam
+util-linux-misc
+# Terminal phone controls, no graphical stack.
+coreutils
+networkmanager-cli
+networkmanager-wifi
+wpa_supplicant
+wireless-regdb
+alsa-utils
+q6voiced
+soc-qcom-msm8916-ucm
