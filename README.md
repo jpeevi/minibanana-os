@@ -2,158 +2,104 @@
 
 **Minimal Linux. Classic phone experience.**
 
-MiniBanana OS (formerly Bananarchy Minimal) is an experimental console-only Linux profile for Nokia 8110 4G (`nokia-argon`) with LK2nd installed. Derived from [Bananarchy](https://code.luxferre.top/luxferre/bananarchy) and postmarketOS/Alpine; upstream attribution and full-ROM sources remain unchanged.
+MiniBanana OS is an experimental, keypad-first Linux system for the Nokia 8110 4G (`nokia-argon`). Formerly Bananarchy Minimal, it builds on [Bananarchy](https://code.luxferre.top/luxferre/bananarchy) by Luxferre to provide a lightweight, terminal-only feature-phone experience without a graphical desktop.
 
-- [Build, use and test MiniBanana OS](./MINIMAL.md).
-- Build with `./rebuild-minibanana.sh ~/.ssh/bananarchy-minimal.pub`; the old launcher still works.
-- Userdata image: `images-minimal/minibanana-os-nokia-argon.img`.
-- Use MiniBanana OS Toolkit with the companion image-identity update; older toolkit versions reject the new hostname.
+## Features
 
-## Upstream Bananarchy reference (not a MiniBanana release)
+- Retro fullscreen terminal UI with pixel-style icons, softkeys and physical keypad navigation.
+- Multi-tap text entry, local contacts, phone and messaging interfaces, battery and connection status.
+- Manual modem control: cellular services are disabled at boot.
+- WLAN management, on-demand mobile hotspot, conditional WLAN repeating and IPv4 USB tethering.
+- Local Linux terminal and public-key-only root SSH over USB.
+- Alpine-based ARMv7 userspace, OpenRC and the inherited patched Linux 6.12.1-msm8916 kernel.
+- Native Linux-host image builder without Docker or QEMU, with a numbered shell-menu fallback on the phone.
 
-The original material below describes the separate upstream full-ROM build and releases, not MiniBanana OS hardware verification.
+These features are implemented, but physical-device validation is ongoing. Multi-tap input is not predictive T9, and WLAN repeating depends on firmware support for concurrent station/AP operation.
 
-![Bananarchy Banner](artwork/banner-800x240.png)
+## Target device
 
-**Bananarchy** is a keypad-first Linux distribution hardforked from postmarketOS (`v26.06` / Alpine `edge` `armv7`), built for **Qualcomm MSM8905 (Snapdragon 205)** and **Qualcomm MSM8909 (Snapdragon 210)** smart feature phones with **240x320 QVGA non-touch displays** and **physical 12-key T9 keypads**.
+| Item | Target |
+| --- | --- |
+| Phone | Nokia 8110 4G |
+| Codename | `nokia-argon` |
+| Architecture | ARMv7, hard-float |
+| Display | 240 × 320, physical keypad |
+| Bootloader requirement | Existing compatible LK2nd installation |
+| Hostname | `minibanana` |
 
-- **Current public release**: `a1205` (codename `airtrain`) — see [CHANGELOG.md](./CHANGELOG.md) for release notes and SHA-256 checksums.
-- **Device builds (`a1205` — codename `airtrain`)** — available in the [shared download folder](https://drive.google.com/drive/folders/1jS68CQbKJPrNM7MZgV64qi6penY5g1nM?usp=sharing):
-  - **Nokia 8110 4G (`nokia-argon`)** — `bananarchy-nokia-argon-a1205-airtrain.zip`
-  - **Nokia 2720 Flip (`nokia-beatles`)** — `bananarchy-nokia-beatles-a1205-airtrain.zip`
-  - **Nokia 800 Tough (`nokia-coconut`)** — `bananarchy-nokia-coconut-a1205-airtrain.zip`
-  - **Nokia 8000 4G (`nokia-sparkler`)** — `bananarchy-nokia-sparkler-a1205-airtrain.zip`
-- **Community IRC**: `#bananarchy` on **Abjects** (`irc.abjects.net`, TLS port `6697`).
-- **Project philosophy**: [The Bananarchy Manifesto](./MANIFESTO.md).
-- **User and flashing guide**: [MANUAL.md](./MANUAL.md) (complete installation, EFS backup, keypad shortcuts, and configuration reference).
-- **UI and networking SDK**: [SDK.md](./SDK.md) (`NeoUI` and `NeoNet` reference for C, C++, and Yabasic `240x320` applications).
+Other Bananarchy-supported phones are outside the scope of MiniBanana OS.
 
----
+## Build
 
-## MiniBanana OS phone profile (Nokia 8110 4G)
+Use a trusted source checkout on x86_64 Ubuntu. The builder uses a temporary Alpine chroot with private mount/PID namespaces, requires elevated privileges and is not a security sandbox.
 
-This separate, console-only Argon profile boots into a retro fullscreen keypad TUI with regular-weight monospace font, pixel-style console icons, consistent unnumbered menu spacing, softkeys, input-mode indicators and no X11, Wayland or desktop. The cellular modem stack is manual (off at boot), with an on-demand toggle; terminal access remains available. Connectivity includes on-demand mobile-to-WLAN hotspot, conditional WLAN repeating, and IPv4 USB tethering; hardware support is not yet verified. The `minimal/` tree provides multi-tap keypad input and phone commands for WLAN, cellular operator selection, calls, SMS, data, signal, battery and local contacts. Build it on x86_64 Ubuntu without Docker using `rebuild-minibanana.sh`; see [MINIMAL.md](./MINIMAL.md) for dependencies, command reference, security and testing. The original Bananarchy image build is unchanged. This experimental profile is not the verified public release: SIM, cellular voice/audio, Wi-Fi, keypad and new image boot still require hardware verification.
+Install host dependencies:
 
-## Supported devices
-
-| Device | Codename | SoC | CPU / RAM | Display and panel firmware | Device tree (`.dtb`) | Release status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Nokia 8110 4G** | `nokia-argon` | Qualcomm MSM8905 (SD205) | 2x Cortex-A7 @ 1.1 GHz, 512 MB | 2.4" 240x320 SPI (`nokia,argon-gc9305-v2-panel.bin`) | `qcom-msm8905-nokia-argon.dtb` | Verified public release (`a1205`) |
-| **Nokia 2720 Flip** | `nokia-beatles` | Qualcomm MSM8905 (SD205) | 2x Cortex-A7 @ 1.1 GHz, 512 MB | 2.8" 240x320 + 1.3" 240x240 cover SPI (`nokia,beatles-gc9305-panel.bin`, `nokia,beatles-gc9305-ext-panel.bin`) | `qcom-msm8905-nokia-beatles.dtb` | Verified public release (`a1205`) |
-| **Nokia 800 Tough** | `nokia-coconut` | Qualcomm MSM8905 (SD205) | 2x Cortex-A7 @ 1.1 GHz, 512 MB | 2.4" 240x320 SPI (`nokia,coconut-gc9305-panel.bin`) | `qcom-msm8905-nokia-coconut.dtb` | Verified public release (`a1205`) |
-| **Nokia 8000 4G** | `nokia-sparkler` | Qualcomm MSM8909 (SD210) | 4x Cortex-A7 @ 1.27 GHz, 512 MB | 2.8" 240x320 SPI (`nokia,sparkler-gc9307-hlt-28-panel.bin`) | `qcom-msm8909-nokia-sparkler.dtb` | Verified public release (`a1205`) |
-| **Nokia 6300 4G** *(sibling)* | `nokia-leo` | Qualcomm MSM8909 (SD210) | 4x Cortex-A7 @ 1.1 GHz, 512 MB | 2.4" 240x320 SPI (`nokia,leo-gc9305-hlt-24-panel.bin`) | `qcom-msm8909-nokia-leo.dtb` | Source build (`rebuild-image.sh`) |
-
----
-
-## Key features
-
-### System, kernel, and display stack
-
-- **Mainline Linux 6.12 kernel**: custom patches and out-of-tree drivers for Adreno 304 (`FD304`) 3D GPU acceleration, full-bandwidth `48 kHz` QDSP6/WCD HiFi audio with lossless stereo-to-mono speaker downmixing and automatic 3.5mm headphone jack detection, Dual-SIM modem control, 2MP rear V4L2 camera (automatically upright per target), torch/flash LEDs, zero-latency `input_core` keypad chatter debouncing, calibrated `157 Hz` speaker-LRA haptics on Nokia 8000 4G (isolated during loudspeaker media playback), and event-driven standby power management (`< 95 MB` idle RAM on 512 MB devices; see [BATTERY-OPTIMIZATION-ANALYSIS.md](./BATTERY-OPTIMIZATION-ANALYSIS.md)).
-- **Pure X11 desktop (`Xlibre` + `sxmo-de-dwm`)**: GPU-accelerated X11 via Glamor/DRI3/GLX over `panel-mipi-dbi`, custom `240x320` vertical layouts, native desktop clock and softkey bar without Conky overhead, compiled C idle/autostart daemons, `< 2 ms` key/slider wake latency, and zero Wayland overhead.
-- **Nokia 2720 Flip external cover display**: kernel-driven `240x240` outer screen while the flip is closed (clock, date, battery/network indicators, caller ID with outer side-button mute/hangup, and Quagr pager alerts) alongside hall-sensor `SW_LID` handling and per-device lid profiles (`slider`, `flip`, `none`).
-- **Stock radio firmware and time sync**: `msm-firmware-loader` mounts factory `modem` and `persist` partitions directly so Wi-Fi, Bluetooth, and LTE run with factory calibration and zero redistributed proprietary blobs. `chronyd` (configurable via **Config -> NTP server** alongside an optional GPS-only clock mode) keeps system time and live timezone changes synchronized across the status bar, lock screen, and cover display.
-
-### Native keypad applications
-
-Instead of spawning slow shell scripts, Bananarchy runs 32 modular C/C++ DWM plugins (including resident 0%-CPU preloaded plugins and 0-MB on-demand tools) that open in `< 2 ms`:
-
-- **Menus and quick drawer (`dmenu`, `xdrawer`)**: instant T9-filtered vertical menus with adaptive frequency-ranked main **System** and **Apps** ordering (and usage-prioritized search), keypad-cancellable timers, dual-softkey quick drawer (volume, output routing, ringer/vibration intensity, flashlight, mic/sound mute, screen and keypad brightness), and `*` + `#` PNG screenshots to `~/Pictures/`.
-- **Passcode lock screen and Duress Mode (`xlocker`, `xpasscode`)**: fullscreen numeric PIN lock screen (default **`147147`**) verified against `/etc/shadow`, configurable idle blank/lock timeout, and optional plausible-deniability **Duress Mode** (blank RAM profile, unmounted microSD, hidden terminal and encrypted messaging apps, and a randomized Luhn-valid `*#06#` IMEI until reboot).
-- **Telephony, Dual-SIM, LTE data, and VoLTE/VoWiFi (`xdialer`, `xcalllog`, `xcallscreen`, `xcontacts`, `xsms`, `xmodem`)**: T9 contact dialer, interactive USSD, Dual-SIM Dual Standby (DSDS) with Primary/Secondary 4G slot swapping, one-key WAV call recording, 5-tab call log and threaded Unicode/concatenated SMS with shared anti-spam blocklist, QMI SIM phonebook and `.vcf` vCard import/export, and Qualcomm MCFG `.mbn` IMS profile management with `auto`-mode 4G-only **VoLTE** and **`SWu` VoWiFi** (`112`/`911` cellular-first emergency routing).
-- **Wi-Fi, cellular APN, Bluetooth, and Airplane Mode (`xnetworks`, `bananarchy-bt-obex`, `bananarchy-airplane-ctl`)**: Wi-Fi client and hotspot, NAT-routed USB tethering with local DNS caching, True Airplane Mode (blocking cellular, Wi-Fi, and Bluetooth together) plus separate Cell-Off Mode, 4G/LTE mobile data (`wwan0`) and APN editor, Bluetooth 5.x/6.x `A2DP`/`HSP`/`HFP` headset audio with AVRCP controls, BLE/Classic HID keyboards, mice, and gamepads, and Android SSP pairing with bidirectional OBEX file transfer.
-- **Alarms and Calendar (`xalarm`, `xcalendar`)**: scheduled alarm clock with customizable monophonic/audio ringtones (preview, snooze, and Sparkler/Leo `157 Hz` speaker-LRA filtering) paired with a NeoUI monthly/agenda calendar organizer supporting `.ics`/`.vcs` event import/export and configurable reminder alarms — sleeping at `0%` idle CPU (exiting completely when unarmed), waking cleanly above the passcode lockscreen without unlocking, and alerting on the Nokia 2720 Flip outer cover display.
-- **Files, media, camera, QR scanner, and theming (`xfiles`, `xmusic`, `xcamera`, `xqr`, `xthemes`, `xwallpapers`, `xringtones`)**: file manager with microSD automount (`/media/sdcard`), GUI multi-tap text editor, image viewer, `.vcf`/`.ics`/`.vcs`/`.rpn`/`.mbn`/`.jar`/`.gb`/`.yab` launchers, `mpv` + `libopenmpt` audio and chiptune tracker player, monophonic RTTTL/eMelody/iMelody ringtone synth and previewer, V4L2 camera app, `libzbar` camera/image **QR Scanner (`xqr`)** with browser/clipboard/BAuth dispatch, and **21 live-reloadable `.Xresources` themes**.
-- **Security, communication, utilities, web, privacy, and navigation suite**:
-  - **XYab Offline Yabasic IDE (`xyab`)**: NeoUI Yabasic 2.91 IDE (`0 MB` idle RAM) integrated with `xfiles` (`.yab`), featuring `#`-cycled `#YAB` T9 & segment-initials keyword/NeoUI/NeoNet prediction, 2-space auto-indent, automatic function `()`, live `.xth` syntax highlighting, offline syntax validation, starter templates, and temporary `st` terminal execution with error-line jump.
-  - **XRPN Programmable Scientific Calculator (`xrpn`)**: NeoUI 4-level `X-Y-Z-T` RPN calculator (persistent `T`, `LASTx`), 20 memory registers (`R00`–`R19`) + 2-variable statistics, 100-step program editor/VM, `.rpn` save/load + sample programs, and shifted `[f]`/`[g]` 12-key ergonomics at `0 MB` idle RAM.
-  - **BAuth 2FA Authenticator (`xbauth`)**: offline RFC 6238 TOTP (`SHA1`/`SHA256`/`SHA512`) and HOTP authenticator with manual Base32/URI entry or QR code provisioning (`xqr --for-bauth`), encrypted with `AES-256-GCM` under a Master PIN enforced never to match the system login passcode.
-  - **SIP VoIP (`xsip`)**: RFC 3261 account-registered and direct P2P URI softphone with **ZRTP/SRTP** voice encryption and wideband/narrowband codecs (`Opus`, `G.722`, `AMR-WB`/`NB`, `G.711`, `GSM`, `G.726`, `DVI4`, `L16`).
-  - **Email (`xemail`)**: multi-account `IMAP4rev1` / `POP3` / `SMTP` client with TLS/`STARTTLS` and offline inbox cache.
-  - **IRC (`xirc`)**: multi-server TLS IRCv3 client with `SASL PLAIN` and background highlight alerts, preconfigured for **Abjects** (`irc.abjects.net:6697`, `#bananarchy`).
-  - **Tox (`xtox`)**: encrypted P2P messenger and `ToxAV` 48 kHz Opus voice calls.
-  - **Quagr (`xquagr`)**: opt-in `<= 30`-byte encrypted `ntfy` pager with 2720 Flip cover alerts.
-  - **Webarchy (`webarchy`) and Kopher (`xkopher`)**: WebKitGTK HTML5/CSS3/JS browser (keypad link-stepping and `*#` cursor modes) alongside a Gopher, Gemini, Spartan, and Nex SmallWeb client.
-  - **Privacy Center (`xprivacy`) and zero-log defaults**: 5-tab tunneling control (**Tor**, **GS-Warp**, **OpenVPN**, **GSocket**, **WireGuard**) for on-device and hotspot/USB-tethered traffic; system and X11 logging are **OFF** by default with optional RAM-only Extended Logging (`Config -> Extended Logging`).
-  - **GPS and Maps (`xgps`, `bananarchy-gps`)**: live GNSS/cell status, offline-cached OpenStreetMap viewer, Nominatim search, and OSRM turn-by-turn routing.
-
-### Input, terminal, gaming, and developer SDK
-
-- **6-mode `fcitx5-t9` keypad input**: press `#` to cycle `abc`, `Abc`, `ABC`, `Sym`, `Ctl`, and `123` modes (plus automatic direct QWERTY `[KBD]` pass-through when a USB or Bluetooth keyboard is connected).
-- **First-class Linux terminal (`st`)**: patched with HarfBuzz `Fira Code` OpenType ligatures, XIM T9 input, and live theme reload.
-- **Games and emulators**: standalone `Snake`, `Tetris`, and `Scoundrel`, **Gambatte (`gbemu`)** Game Boy / Color emulator, and **ReMEdy (`remedy`)** native `240x320` J2ME (MIDP 2.0 + Adreno 304 JSR-184 M3G 3D) emulator.
-- **CLI utilities and NeoUI/NeoNet SDK**: preinstalled `curl`, `git`, GNU `coreutils`, `bc`/`dc`, `mandoc`, `nano`, `less`, `ed`, `rlwrap`, `tcl`/`expect`, `frotz`, the [Bantam](https://bantam.luxferre.top/) coding agent, and **Yabasic** paired with `libneoui.so` (`neoui.h` / `neoui.yab`) and `neonet.yab` (see [SDK.md](./SDK.md)).
-
----
-
-## Flashing via USB EDL (`05c6:9008`)
-
-1. Download your target archive (`bananarchy-<device>-a1205-airtrain.zip`) from the [shared download folder](https://drive.google.com/drive/folders/1jS68CQbKJPrNM7MZgV64qi6penY5g1nM?usp=sharing) and extract its `.img` files into `images/` (for `nokia-argon`, `bootloader/lk2nd-msm8909.img` is already tracked in the repo).
-2. Boot the phone into Qualcomm EDL mode and run the automated flasher (uses the vendored `vendor/edl/` client and automatically backs up EFS/IMEI/modem partitions before writing):
-
-```bash
-sudo ./flash-edl.sh nokia-argon     # Nokia 8110 4G
-sudo ./flash-edl.sh nokia-beatles   # Nokia 2720 Flip
-sudo ./flash-edl.sh nokia-coconut   # Nokia 800 Tough
-sudo ./flash-edl.sh nokia-sparkler  # Nokia 8000 4G
+```sh
+sudo apt install curl ca-certificates openssh-client util-linux mount coreutils tar gzip sudo gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
 ```
 
-3. On first boot, unlock the screen with the default passcode **`147147`**, connect over USB RNDIS SSH with `ssh user@172.16.42.1` (password `147147`; fallback listener on port `2222`), and use **Menu -> Power -> Reboot to loader** to reach the `lk2nd` Fastboot / EDL menu.
+From the repository root, with your existing SSH **public** key:
 
-See [MANUAL.md](./MANUAL.md) for manual `bkerler/edl`, Fastboot, and microSD installation methods, device button combinations, and complete keypad controls, and [bootloader/lk2nd/README.md](./bootloader/lk2nd/README.md) for source `lk2nd` details.
-
----
-
-## Building and customizing from source
-
-A clean clone builds a complete flashable image autonomously inside rootless Docker:
-
-```bash
-./scripts/check-rebuild.sh [target]    # offline preflight checks (all targets by default)
-./rebuild-image.sh nokia-argon         # bootstraps rootfs/ and writes images/bananarchy-<target>.img
-./rebuild-image.sh nokia-beatles --mkinitfs
-./rebuild-image.sh nokia-coconut --mkinitfs
-./rebuild-image.sh nokia-sparkler --mkinitfs
-./prepare-release.sh <target>          # validates and packages release .zip archives
+```sh
+./rebuild-minibanana.sh ~/.ssh/bananarchy-minimal.pub
 ```
 
-All cross-compiled outputs live under `prebuilt/` (synced automatically into `overlay/rootfs/` via `scripts/sync-prebuilt-overlay.sh`), and `scripts/rootfs-packages.txt` defines the `armv7` package set. Optional helper scripts let you rebuild individual layers or customize `rootfs/`:
+The legacy `rebuild-minimal.sh` launcher remains available. The builder does not write phone storage.
 
-- **Artwork, X11, plugins, and input**: `./scripts/generate-artwork.py`, `./scripts/build-xlibre.sh`, `./scripts/build-sxmo-x11.sh`, `./scripts/build-dwm-plugins.sh`, `./scripts/build-dmenu.sh`, `./scripts/build-games.sh`, `./scripts/build-fcitx5-t9.sh`, `./scripts/build-bantam.sh`
-- **Kernel, modules, daemons, and lk2nd**: `./scripts/build-kernel-audio.sh`, `./scripts/build-bananarchy-daemons.sh`, `./scripts/build-lk2nd-beatles.sh`, `./scripts/build-lk2nd-coconut.sh`, `./scripts/build-lk2nd-sparkler.sh`
-- **Interactive rootfs container shell**: `./chroot-shell.sh` (`pkg-add`, `pkg-del`, `pkg-search`)
+| Output in `images-minimal/` | Purpose |
+| --- | --- |
+| `minibanana-os-nokia-argon.img` | Main userdata ROM image |
+| `boot-minibanana-os-nokia-argon.img` | Diagnostic boot image, not a userdata ROM |
 
----
+See [MINIMAL.md](./MINIMAL.md) for the complete build guide, controls, command reference and limitations.
 
-## Repository structure
+## MiniBanana OS Toolkit
 
-```text
-bananarchy/
-├── README.md                  # Project overview, supported devices, and build workflow
-├── CHANGELOG.md               # Public release history and verified archive SHA-256 checksums
-├── MANIFESTO.md               # The Bananarchy Manifesto
-├── MANUAL.md                  # Flashing, keypad, plugin, T9, camera, and modem manual
-├── SDK.md                     # NeoUI and NeoNet SDK reference for C, C++, and Yabasic
-├── flash-edl.sh / .py         # Automated Qualcomm Sahara/Firehose USB EDL flasher
-├── rebuild-image.sh           # Builds boot.img and partitioned MBR system images
-├── prepare-release.sh         # Validates and packs per-device release .zip archives
-├── chroot-shell.sh            # Rootless Docker armv7 rootfs customization shell
-├── artwork/                   # Master emblem, icons, wallpapers, and boot splashes
-├── bootloader/                # lk2nd secondary bootloader, source port patches, and Firehose loaders
-├── devices/                   # Device definitions, DTBs, and MIPI-DBI panel init sequences
-├── patches/                   # Kernel, EDL, Sxmo, Xlibre, and fcitx5-t9 patch sets
-├── src/                       # NeoUI SDK, patched dwm/dmenu/st, 27 DWM plugins, daemons, games, and kernel drivers
-├── overlay/rootfs/            # System overlay applied over the target rootfs
-├── prebuilt/                  # Pre-compiled armv7 binaries and kernel modules (single source of truth)
-├── vendor/edl/                # Vendored EDL client library (MIT)
-└── scripts/                   # Cross-compilation, bootstrap, verification, version, and overlay scripts
+The companion [MiniBanana OS Toolkit](https://github.com/jpeevi/minibanana-toolkit) provides ROM inspection, preparation, installation safeguards and device diagnostics. It supports both MiniBanana OS and the previous Bananarchy Minimal image identity.
+
+The normal installation workflow targets userdata only. Installing a ROM replaces existing userdata, including personal data. Retain a known-working image and back up important files. Do not overwrite the bootloader, modem, calibration or other factory partitions.
+
+## Security and limitations
+
+- USB SSH is key-only; the builder installs the owner's public key and the toolkit does not patch SSH configuration.
+- Physical access grants access to the local root terminal; there is no local PIN.
+- Factory modem storage remains read-only through the RMTFS configuration.
+- Cellular and sharing services are disabled at boot. SIM registration, calls and audio, SMS, mobile data, live sharing and the new image's physical boot and rendering still require hardware verification.
+- This is an experimental system, not a validated daily-use or recovery OS. Do not depend on it for essential or emergency communication.
+
+## Testing
+
+Run the host regression suite from the repository root (native GCC with static libc and Python 3 required):
+
+```sh
+sh minimal/tests/check.sh
 ```
 
----
+Verification recorded on 15 December 2026, for OS commit `3f1d2ac` and companion toolkit commit `e0db588`:
 
-## Credits
+| Check | Result |
+| --- | --- |
+| OS host regression suite | Passed |
+| Terminal UI layout checks (22 menus) | Passed |
+| Modem control and sharing tests | Passed with mocked hardware operations |
+| ARMv7 image build | Passed |
+| Boot/root filesystem and image layout checks | Passed |
+| Companion toolkit regression suite | 62/62 passed, including real filesystem integration |
+| Physical-device verification of the rebranded image | Pending |
 
-All Bananarchy-specific components were initially created by Luxferre and released into the public domain with no warranties.
+Host tests and a successful build do not establish physical-device reliability.
 
-Alpine Linux, postmarketOS/Nura, and other third-party components are guided by their respective licensing terms.
+## Heritage and acknowledgements
+
+MiniBanana OS exists because of the substantial work of **[Luxferre](https://luxferre.top)** and the **[Bananarchy project](https://code.luxferre.top/luxferre/bananarchy)**. It is a separate minimal profile, derived from Bananarchy revision `6785c13328e98667711914c605c0bb57cb1807cf`, rather than a replacement for upstream Bananarchy or its full desktop distribution.
+
+We acknowledge the upstream kernel, device support, bootloader work, modem integration, build infrastructure and documentation that make this project possible. We also thank the Alpine Linux, postmarketOS/Nura, Linux and LK2nd contributors and the maintainers of the other third-party components used in the system.
+
+The original Bananarchy documentation remains available in this repository for reference and historical continuity:
+
+- [The Bananarchy Manifesto](./MANIFESTO.md) — upstream vision and philosophy, by Luxferre.
+- [Upstream manual](./MANUAL.md), [SDK](./SDK.md) and [changelog](./CHANGELOG.md) — documentation for the original full-ROM distribution, not MiniBanana OS release claims.
+- [Original upstream project](https://code.luxferre.top/luxferre/bananarchy) — upstream source and releases.
+
+As stated in the original project credits, the Bananarchy-specific components were initially created by Luxferre and released into the public domain without warranties. Alpine Linux, postmarketOS/Nura and other third-party components retain their respective licensing terms. This project does not claim ownership of upstream work or change those terms.
