@@ -1,4 +1,17 @@
-# Bananarchy Linux
+# MiniBanana OS
+
+**Minimal Linux. Classic phone experience.**
+
+MiniBanana OS (formerly Bananarchy Minimal) is an experimental console-only Linux profile for Nokia 8110 4G (`nokia-argon`) with LK2nd installed. Derived from [Bananarchy](https://code.luxferre.top/luxferre/bananarchy) and postmarketOS/Alpine; upstream attribution and full-ROM sources remain unchanged.
+
+- [Build, use and test MiniBanana OS](./MINIMAL.md).
+- Build with `./rebuild-minibanana.sh ~/.ssh/bananarchy-minimal.pub`; the old launcher still works.
+- Userdata image: `images-minimal/minibanana-os-nokia-argon.img`.
+- Use MiniBanana OS Toolkit with the companion image-identity update; older toolkit versions reject the new hostname.
+
+## Upstream Bananarchy reference (not a MiniBanana release)
+
+The original material below describes the separate upstream full-ROM build and releases, not MiniBanana OS hardware verification.
 
 ![Bananarchy Banner](artwork/banner-800x240.png)
 
@@ -17,9 +30,9 @@
 
 ---
 
-## Experimental minimal phone profile (Nokia 8110 4G)
+## MiniBanana OS phone profile (Nokia 8110 4G)
 
-This separate, console-only Argon profile boots into a retro fullscreen keypad TUI with regular-weight monospace font, pixel-style console icons, consistent unnumbered menu spacing, softkeys, input-mode indicators and no X11, Wayland or desktop. The cellular modem stack is manual (off at boot), with an on-demand toggle; terminal access remains available. Connectivity includes on-demand mobile-to-WLAN hotspot, conditional WLAN repeating, and IPv4 USB tethering; hardware support is not yet verified. The `minimal/` tree provides multi-tap keypad input and phone commands for WLAN, cellular operator selection, calls, SMS, data, signal, battery and local contacts. Build it on x86_64 Ubuntu without Docker using `rebuild-minimal.sh`; see [MINIMAL.md](./MINIMAL.md) for dependencies, command reference, security and testing. The original Bananarchy image build is unchanged. This experimental profile is not the verified public release: SIM, cellular voice/audio, Wi-Fi, keypad and new image boot still require hardware verification.
+This separate, console-only Argon profile boots into a retro fullscreen keypad TUI with regular-weight monospace font, pixel-style console icons, consistent unnumbered menu spacing, softkeys, input-mode indicators and no X11, Wayland or desktop. The cellular modem stack is manual (off at boot), with an on-demand toggle; terminal access remains available. Connectivity includes on-demand mobile-to-WLAN hotspot, conditional WLAN repeating, and IPv4 USB tethering; hardware support is not yet verified. The `minimal/` tree provides multi-tap keypad input and phone commands for WLAN, cellular operator selection, calls, SMS, data, signal, battery and local contacts. Build it on x86_64 Ubuntu without Docker using `rebuild-minibanana.sh`; see [MINIMAL.md](./MINIMAL.md) for dependencies, command reference, security and testing. The original Bananarchy image build is unchanged. This experimental profile is not the verified public release: SIM, cellular voice/audio, Wi-Fi, keypad and new image boot still require hardware verification.
 
 ## Supported devices
 

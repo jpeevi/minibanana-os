@@ -2,7 +2,7 @@
 # Ubuntu/Linux host launcher for the existing Alpine image builder.
 # Requires trusted project sources: a root chroot is not a security sandbox.
 set -eu
-[ "$#" -eq 6 ] && [ "$(id -u)" -eq 0 ] || { echo 'Run rebuild-minimal.sh as your normal user.' >&2; exit 2; }
+[ "$#" -eq 6 ] && [ "$(id -u)" -eq 0 ] || { echo 'Run rebuild-minibanana.sh as your normal user.' >&2; exit 2; }
 BASE=$1 KEY=$2 HOST_UID=$3 HOST_GID=$4 ALPINE_MIRROR=$5 PMOS_MIRROR=$6
 # Check before downloading anything. Never fall back to modifying host mounts.
 if ! unshare --mount --pid --fork --kill-child --propagation private /bin/true; then
@@ -61,7 +61,7 @@ ln -sfn /proc/self/fd "$A/dev/fd"
 ln -sfn /proc/self/fd/0 "$A/dev/stdin"
 ln -sfn /proc/self/fd/1 "$A/dev/stdout"
 ln -sfn /proc/self/fd/2 "$A/dev/stderr"
-printf '%s\n' 'Starting the existing Alpine/ARMv7 image builder (no Docker)...'
+printf '%s\n' 'Starting the MiniBanana OS Alpine/ARMv7 image builder (no Docker)...'
 # Separate mount/PID namespace; only source (read-only) and output are bound.
 # No target ARM executables are needed by the existing x86_64 build sequence.
 unshare --mount --pid --fork --kill-child --propagation private /bin/sh -eu -c '

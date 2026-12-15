@@ -4,7 +4,7 @@ set -eu
 BASE=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-for script in "$BASE/rebuild-minimal.sh" "$BASE/scripts/build-minimal-container.sh" "$BASE/scripts/build-minimal-native.sh" "$BASE"/minimal/rootfs/usr/local/bin/* "$BASE"/minimal/rootfs/usr/local/sbin/* "$BASE"/minimal/rootfs/etc/init.d/*; do
+for script in "$BASE/rebuild-minibanana.sh" "$BASE/rebuild-minimal.sh" "$BASE/scripts/build-minimal-container.sh" "$BASE/scripts/build-minimal-native.sh" "$BASE"/minimal/rootfs/usr/local/bin/* "$BASE"/minimal/rootfs/usr/local/sbin/* "$BASE"/minimal/rootfs/etc/init.d/*; do
     sh -n "$script"
 done
 ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror "$BASE/minimal/src/keypad.c" -o "$TMP/keypad"
@@ -120,6 +120,7 @@ rmdir "$MINIMAL_MODEM_LOCK"
 # Menu navigation, offline cellular guard, contact editing, Wi-Fi and toggle.
 : > "$LOG"
 printf '1\n1\n\n0\n3\n2\nAlice Example\n12345\n\n0\n4\n1\n\n0\n5\n\n5\n\n' | minimal-menu > "$TMP/menu-output"
+grep -Fq 'MiniBanana OS' "$TMP/menu-output"
 grep -Fq '5. Modem [OFF]' "$TMP/menu-output"
 grep -Fq '5. Modem [ON]' "$TMP/menu-output"
 grep -Fq 'Turn modem on from main menu.' "$TMP/menu-output"
@@ -151,6 +152,30 @@ for svc in rmtfs msm8909-modem-wwan-port msm-modem-uim-selection modemmanager q6
     [ -z "$(find "$ROOTFS/etc/runlevels" -name "$svc" -print)" ]
 done
 printf 'PASS: modem off-by-default runlevels, start/stop order, failures, lock, menu navigation, keypad modes and Wi-Fi command.\n'
+
+# Exercise the actual builder identity fragment against base release layouts.
+sed -n '/^# MiniBanana identity:/,/^# End MiniBanana identity/p' "$BASE/scripts/build-minimal-container.sh" > "$TMP/identity.sh"
+for layout in regular relative absolute; do
+    ROOTFS="$TMP/identity-$layout"; export ROOTFS
+    mkdir -p "$ROOTFS/etc" "$ROOTFS/usr/lib"
+    printf '%s\n' 'ID=alpine' 'VERSION_ID=3.24.0' 'NAME="Alpine Linux"' 'PRETTY_NAME="Alpine Linux"' > "$ROOTFS/usr/lib/os-release"
+    case $layout in
+      regular) cp "$ROOTFS/usr/lib/os-release" "$ROOTFS/etc/os-release" ;;
+      relative) ln -s ../usr/lib/os-release "$ROOTFS/etc/os-release" ;;
+      absolute) ln -s /usr/lib/os-release "$ROOTFS/etc/os-release" ;;
+    esac
+    sh "$TMP/identity.sh"
+    [ ! -L "$ROOTFS/etc/os-release" ]
+    grep -Fxq 'ID=alpine' "$ROOTFS/etc/os-release"
+    grep -Fxq 'VERSION_ID=3.24.0' "$ROOTFS/etc/os-release"
+    grep -Fxq 'NAME="MiniBanana OS"' "$ROOTFS/etc/os-release"
+    grep -Fxq 'PRETTY_NAME="MiniBanana OS"' "$ROOTFS/etc/os-release"
+    grep -Fxq 'NAME="Alpine Linux"' "$ROOTFS/usr/lib/os-release"
+    grep -Fxq 'minibanana' "$ROOTFS/etc/hostname"
+    grep -Fxq '127.0.0.1 localhost minibanana' "$ROOTFS/etc/hosts"
+    grep -Fxq 'MiniBanana OS' "$ROOTFS/etc/issue"
+done
+printf 'PASS: MiniBanana identity and unchanged base release ID/version.\n'
 
 # Exercise the new fullscreen terminal layer with an isolated PTY.
 ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror -static "$BASE/minimal/src/tui.c" -o "$TMP/tui"

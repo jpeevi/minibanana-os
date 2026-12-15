@@ -3,10 +3,10 @@
 Keep this file short. Full details live in `README.md`, `MANUAL.md`, `SDK.md`, `CHANGELOG.md`,
 `BATTERY-OPTIMIZATION-ANALYSIS.md`, `bootloader/lk2nd/README.md`, and `scripts/check-rebuild.sh`.
 
-## Minimal Argon profile (separate from upstream desktop)
+## MiniBanana OS — minimal Argon profile (separate from upstream desktop)
 
 - Scope: `nokia-argon` only, framebuffer/BusyBox console, OpenRC and upstream kernel/modem stack; no graphical stack. `MINIMAL.md` is the profile's build and usage guide.
-- The minimal profile's sources are `minimal/`, `scripts/rootfs-packages-minimal.txt`, `scripts/build-minimal-container.sh`, `scripts/build-minimal-native.sh` and `rebuild-minimal.sh`. Do not modify full-ROM packages, prebuilt binaries or the full overlay to implement minimal-only changes.
+- The minimal profile's sources are `minimal/`, `scripts/rootfs-packages-minimal.txt`, `scripts/build-minimal-container.sh`, `scripts/build-minimal-native.sh` and `rebuild-minibanana.sh` (`rebuild-minimal.sh` is a compatibility launcher). Do not modify full-ROM packages, prebuilt binaries or the full overlay to implement minimal-only changes.
 - Preserve the proven BusyBox applet link installation, essential OpenRC services, USB public-key-only SSH policy, boot/root UUIDs, and read-only RMTFS configuration. Never erase, rewrite or redistribute factory modem/calibration partitions. The fullscreen terminal UI (with numbered shell fallback) intentionally provides a local root shell via option 8; do not silently enable remote password login. Keep RMTFS, WWAN, UIM, ModemManager, q6voiced and notifications out of boot runlevels; `minimal-modem` manages them explicitly. Keep Wi-Fi and USB SSH independent.
 - Use NetworkManager and ModemManager rather than direct modem writes; keep Wi-Fi credentials out of command arguments and logs. Keypad input grabs only the named Argon matrix keypad; preserve power/lid and other input devices.
 - The terminal UI is `minimal/src/tui.c`; it uses ANSI/termios and the installed regular Terminus console font with temporary icon augmentation and fallback. `minimal-sharing` owns the explicit IPv4 sharing modes with hostapd, iw, dnsmasq and a dedicated nftables table; preserve USB address, SSH access, modem-off boot and rollback. Do not claim concurrent station/AP support without hardware tests. Preserve existing CLI command behavior; keep mode/notification status in `/run`, avoid unsolicited tty1 writes.

@@ -215,11 +215,25 @@ Match LocalAddress 172.16.42.1 Address 172.16.42.0/24
     PermitRootLogin prohibit-password
 SSHEOF
 # OpenRC's sshd generates a unique host key on first boot if missing.
-printf '%s\n' bananarchy-minimal > "$ROOTFS/etc/hostname"
+# MiniBanana identity: preserve the base release ID and version.
+release="$ROOTFS/etc/os-release"
+if [ -L "$release" ]; then
+  case "$(readlink "$release")" in
+    ../usr/lib/os-release|/usr/lib/os-release) release="$ROOTFS/usr/lib/os-release" ;;
+    *) echo 'Unexpected os-release link' >&2; exit 1 ;;
+  esac
+fi
+[ -f "$release" ] && [ ! -L "$release" ] || { echo 'Missing base OS release' >&2; exit 1; }
+awk '!/^(NAME|PRETTY_NAME)=/ {print} END {print "NAME=\"MiniBanana OS\""; print "PRETTY_NAME=\"MiniBanana OS\""}' "$release" > "$ROOTFS/etc/.minibanana-os-release"
+chmod 644 "$ROOTFS/etc/.minibanana-os-release"
+mv -f "$ROOTFS/etc/.minibanana-os-release" "$ROOTFS/etc/os-release"
+printf '%s\n' minibanana > "$ROOTFS/etc/hostname"
 cat > "$ROOTFS/etc/hosts" <<'HOSTSEOF'
-127.0.0.1 localhost bananarchy-minimal
+127.0.0.1 localhost minibanana
 ::1 localhost
 HOSTSEOF
+printf '%s\n' 'MiniBanana OS' > "$ROOTFS/etc/issue"
+# End MiniBanana identity
 tr -d '-' < /proc/sys/kernel/random/uuid > "$ROOTFS/etc/machine-id"
 mkdir -p "$ROOTFS/tmp" "$ROOTFS/var/tmp"
 chmod 1777 "$ROOTFS/tmp" "$ROOTFS/var/tmp"
@@ -353,7 +367,7 @@ e2fsck -fn "$BOOT_IMG"
 e2fsck -fn "$ROOT_IMG"
 STAGE=$(mktemp -d /images/.minimal.XXXXXX)
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
-RAW_IMG="$STAGE/bananarchy-minimal-nokia-argon.img"
+RAW_IMG="$STAGE/minibanana-os-nokia-argon.img"
 truncate -s "$((1 + BOOT_MB + ROOT_MB))M" "$RAW_IMG"
 sfdisk --quiet "$RAW_IMG" <<SFEOF
 label: dos
@@ -365,7 +379,7 @@ SFEOF
 dd if="$BOOT_IMG" of="$RAW_IMG" bs=1M seek=1 conv=notrunc,sparse status=none
 dd if="$ROOT_IMG" of="$RAW_IMG" bs=1M seek=$((1 + BOOT_MB)) conv=notrunc,sparse status=none
 sfdisk --verify "$RAW_IMG"
-cp /tmp/minimal-saved-boot/boot.img "$STAGE/boot-bananarchy-minimal-nokia-argon.img"
+cp /tmp/minimal-saved-boot/boot.img "$STAGE/boot-minibanana-os-nokia-argon.img"
 chown "$HOST_UID:$HOST_GID" "$STAGE/"*.img
 mv "$STAGE/"*.img /images/
-ls -lh /images/*minimal*.img
+ls -lh /images/minibanana-os-nokia-argon.img /images/boot-minibanana-os-nokia-argon.img

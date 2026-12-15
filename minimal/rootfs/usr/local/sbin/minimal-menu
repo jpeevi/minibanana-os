@@ -2,7 +2,7 @@
 # 30-column framebuffer console. All operations return here; SSH is separate.
 mode() { killall "-$1" minimal-keypad 2>/dev/null || :; }
 clear_screen() { printf '\033[2J\033[H'; }
-heading() { clear_screen; printf 'BANANARCHY\n%s\n------------------------------\n' "$1"; }
+heading() { clear_screen; printf 'MiniBanana OS\n%s\n------------------------------\n' "$1"; }
 choose() { mode USR1; printf '\nSelect + OK: '; IFS= read -r choice; }
 ask() { mode "$1"; printf '%s: ' "$2"; IFS= read -r value && [ -n "$value" ]; }
 num() { ask USR1 "$1"; }

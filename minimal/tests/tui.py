@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert sum(bool(e[1]) for e in entries) == 1, (title, entries)
             assert all(len(e[3]) <= cols-3 for e in entries), (title, entries)
             seen.add(title)
-        expected = {'BANANARCHY', 'Phone', 'Messages', 'Contacts', 'Connectivity', 'WLAN',
+        expected = {'MiniBanana OS', 'Phone', 'Messages', 'Contacts', 'Connectivity', 'WLAN',
                     'Choose network', 'Mobile hotspot', 'WLAN repeater', 'USB tethering',
                     'Network', 'Radio mode', 'Mobile data', 'Symbols', 'Power',
                     'Toggle modem?', 'Recovery via Fastboot?'}

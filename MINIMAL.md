@@ -1,6 +1,6 @@
-# Bananarchy Minimal — Nokia 8110 4G (nokia-argon)
+# MiniBanana OS — Nokia 8110 4G (nokia-argon)
 
-Experimental terminal-only profile based on upstream revision `6785c13328e98667711914c605c0bb57cb1807cf`. The existing full-ROM builder, kernel and bootloader artifacts are unchanged. The minimal builder never writes phone storage.
+Formerly Bananarchy Minimal, this experimental terminal-only profile is based on upstream Bananarchy revision `6785c13328e98667711914c605c0bb57cb1807cf`. The existing full-ROM builder, kernel and bootloader artifacts are unchanged. The minimal builder never writes phone storage.
 
 ## Build on x86_64 Ubuntu (no Docker or QEMU)
 
@@ -13,10 +13,12 @@ sudo apt install curl ca-certificates openssh-client util-linux mount coreutils 
 From the complete project root, use the existing SSH public key, or generate a new passphrase-protected key if necessary:
 
 ```sh
-./rebuild-minimal.sh ~/.ssh/bananarchy-minimal.pub
+./rebuild-minibanana.sh ~/.ssh/bananarchy-minimal.pub
 ```
 
-The image builder uses upstream patched Linux 6.12.1-msm8916, Argon DTB, matching modules and factory firmware loader. Each image has distinct boot/root UUIDs. Outputs are `images-minimal/bananarchy-minimal-nokia-argon.img` (MBR/ext2/ext4) and `images-minimal/boot-bananarchy-minimal-nokia-argon.img` (diagnostic boot image). Back up the existing installation; verify the new image before considering deployment. Do not overwrite bootloader, modem, calibration or other factory partitions. A spare SD with existing lk2nd is preferred when available. This is not a validated daily-use or recovery OS.
+The image builder uses upstream patched Linux 6.12.1-msm8916, Argon DTB, matching modules and factory firmware loader. Each image has distinct boot/root UUIDs. Outputs are `images-minimal/minibanana-os-nokia-argon.img` (MBR/ext2/ext4) and `images-minimal/boot-minibanana-os-nokia-argon.img` (diagnostic boot image). Back up the existing installation; verify the new image before considering deployment. Do not overwrite bootloader, modem, calibration or other factory partitions. A spare SD with existing lk2nd is preferred when available. This is not a validated daily-use or recovery OS.
+
+The legacy `rebuild-minimal.sh` launcher still works and produces the new filenames. Existing SSH keys, USB address, partition labels, internal `minimal-*` commands, base OS `ID`/`VERSION_ID`, and the `images-minimal/` directory are unchanged. New builds set hostname `minibanana`, `/etc/issue` and release display name to MiniBanana OS. Use the companion toolkit update, which accepts both old and new identities and ZIP filenames. No bootloader or early boot splash assets are changed.
 
 ## Console and keypad
 
