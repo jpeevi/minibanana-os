@@ -7,6 +7,73 @@ trap 'rm -rf "$TMP"' EXIT
 for script in "$BASE/rebuild-minibanana.sh" "$BASE/rebuild-minimal.sh" "$BASE/scripts/build-minimal-container.sh" "$BASE/scripts/build-minimal-native.sh" "$BASE"/minimal/rootfs/usr/local/bin/* "$BASE"/minimal/rootfs/usr/local/sbin/* "$BASE"/minimal/rootfs/etc/init.d/*; do
     sh -n "$script"
 done
+# Exercise the actual rootfs overlay copy/audit functions without apk/chroot.
+# Dirty host modes (and, when run as root, host UID/GID) must not leak into
+# the image. Existing package metadata and unrelated symlinks must survive.
+sed -n '/^copy_root_tree() {/,/^}/p; /^audit_root_overlay() {/,/^}/p' \
+    "$BASE/scripts/build-minimal-container.sh" > "$TMP/root-overlay.sh"
+(
+    set -eu
+    . "$TMP/root-overlay.sh"
+    umask 022
+    REPO="$TMP/overlay-source"
+    OVERLAY="$REPO/overlay/rootfs"
+    ROOTFS="$TMP/overlay-target"
+    mkdir -p "$REPO/minimal" "$OVERLAY/usr/share/alsa" "$ROOTFS/etc/init.d" \
+        "$ROOTFS/usr/share/alsa/ucm2" "$ROOTFS/usr/libexec/rc/sh" "$ROOTFS/root/.ssh" "$ROOTFS/etc/ssh"
+    cp -R "$BASE/minimal/rootfs" "$REPO/minimal/"
+    cp -R "$BASE/overlay/rootfs/usr/share/alsa/ucm2" "$OVERLAY/usr/share/alsa/"
+    chmod -R g+w "$REPO"
+    if [ "$(id -u)" -eq 0 ]; then chown -R 1000:1000 "$REPO"; fi
+    chmod 750 "$ROOTFS/etc/init.d"
+    touch "$ROOTFS/usr/share/alsa/ucm2/package-only.conf"
+    chmod 640 "$ROOTFS/usr/share/alsa/ucm2/package-only.conf"
+    ln -s package-only.conf "$ROOTFS/usr/share/alsa/ucm2/package-link.conf"
+    # Overwrite a destination symlink without writing through it.
+    touch "$TMP/overlay-sentinel"
+    ln -s "$TMP/overlay-sentinel" "$ROOTFS/etc/init.d/minimal-keypad"
+    # Include a source link to test link ownership and exact target retention.
+    ln -s phone "$REPO/minimal/rootfs/usr/local/bin/fixture-link"
+    (umask 077; copy_root_tree "$REPO/minimal/rootfs" "$ROOTFS")
+    (umask 077; copy_root_tree "$OVERLAY/usr/share/alsa/ucm2" "$ROOTFS/usr/share/alsa/ucm2")
+    [ "$(stat -c '%u:%g:%a' "$ROOTFS/usr/local")" = "$(id -u):$(id -g):755" ]
+    [ "$(stat -c %a "$ROOTFS/etc/init.d")" = 750 ]
+    [ "$(stat -c %a "$ROOTFS/usr/share/alsa/ucm2/package-only.conf")" = 640 ]
+    [ "$(readlink "$ROOTFS/usr/share/alsa/ucm2/package-link.conf")" = package-only.conf ]
+    [ ! -s "$TMP/overlay-sentinel" ] && [ ! -L "$ROOTFS/etc/init.d/minimal-keypad" ]
+    [ "$(stat -c %a "$ROOTFS/usr/local/bin/phone")" = 755 ]
+    [ "$(stat -c %a "$ROOTFS/usr/share/alsa/ucm2/msm8916/HiFi.conf")" = 644 ]
+    [ "$(readlink "$ROOTFS/usr/local/bin/fixture-link")" = phone ]
+    for name in wifi call calls answer hangup sms inbox network data signal battery contacts help; do
+        ln -s phone "$ROOTFS/usr/local/bin/$name"
+    done
+    touch "$ROOTFS/usr/local/sbin/minimal-keypad" "$ROOTFS/usr/local/sbin/minimal-tui" \
+        "$ROOTFS/usr/libexec/rc/sh/functions.sh" "$ROOTFS/root/.ssh/authorized_keys" "$ROOTFS/etc/ssh/sshd_config"
+    chmod 600 "$ROOTFS/root/.ssh/authorized_keys"
+    ln -s /usr/libexec/rc/sh/functions.sh "$ROOTFS/etc/init.d/functions.sh"
+    audit_root_overlay
+    chmod 775 "$ROOTFS/usr/local"
+    if audit_root_overlay; then echo 'Unsafe directory mode accepted' >&2; exit 1; fi
+    if copy_root_tree "$REPO/minimal/rootfs" "$ROOTFS"; then echo 'Unsafe destination directory accepted' >&2; exit 1; fi
+    chmod 755 "$ROOTFS/usr/local"
+    if [ "$(id -u)" -eq 0 ]; then
+        chown 1000:1000 "$ROOTFS/etc"
+        if audit_root_overlay; then echo 'Host-owned /etc accepted' >&2; exit 1; fi
+        chown 0:0 "$ROOTFS/etc"
+        if command -v mke2fs >/dev/null && command -v debugfs >/dev/null; then
+            truncate -s 16M "$TMP/overlay.ext4"
+            mke2fs -q -F -t ext4 -d "$ROOTFS" "$TMP/overlay.ext4"
+            audit_root_overlay "$TMP/overlay.ext4"
+            debugfs -w -R 'set_inode_field /usr/local uid 1000' "$TMP/overlay.ext4" >/dev/null 2>&1
+            if audit_root_overlay "$TMP/overlay.ext4"; then echo 'Unsafe image owner accepted' >&2; exit 1; fi
+        else
+            echo 'SKIP: image metadata fixture requires mke2fs and debugfs'
+        fi
+    else
+        echo 'SKIP: changed-UID and ext4 image fixture checks require root'
+    fi
+    echo 'PASS: overlay copy, package metadata preservation and unsafe metadata rejection.'
+)
 ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror "$BASE/minimal/src/keypad.c" -o "$TMP/keypad"
 "$TMP/keypad" --self-test
 mkdir -p "$TMP/bin" "$TMP/home"
@@ -308,6 +375,7 @@ ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror "$BASE/minimal/tests/font.c" -Wl,
 # Exercise the new fullscreen terminal layer with an isolated PTY.
 ${CC:-cc} -std=gnu11 -Os -Wall -Wextra -Werror -static "$BASE/minimal/src/tui.c" -o "$TMP/tui"
 python3 "$BASE/minimal/tests/tui.py" "$TMP/tui"
+python3 "$BASE/minimal/tests/apps.py"
 
 python3 "$BASE/minimal/tests/sharing.py" "$BASE/minimal/rootfs/usr/local/sbin/minimal-sharing"
 

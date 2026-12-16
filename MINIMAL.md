@@ -18,7 +18,96 @@ From the complete project root, use the existing SSH public key, or generate a n
 
 The image builder uses upstream patched Linux 6.12.1-msm8916, Argon DTB, matching modules and factory firmware loader. Each image has distinct boot/root UUIDs. Outputs are `images-minimal/minibanana-os-nokia-argon.img` (MBR/ext2/ext4) and `images-minimal/boot-minibanana-os-nokia-argon.img` (diagnostic boot image). Back up the existing installation; verify the new image before considering deployment. Do not overwrite bootloader, modem, calibration or other factory partitions. A spare SD with existing lk2nd is preferred when available. This is not a validated daily-use or recovery OS.
 
+The minimal and paired builders merge the terminal and ALSA UCM overlay trees without copying host ownership or group/other write permissions. Existing package directory metadata is preserved; an unsafe privileged destination directory aborts the build. New directories use 0755, and project files retain their read/execute permissions without group/other write or special mode bits. Before publishing an image, the builder audits the overlay paths, their privileged parent directories, OpenRC link/target and SSH key/config metadata in the staging rootfs and the generated ext4 filesystem. This is a scoped metadata check, not a full ROM security audit. Rebuild both earlier paired images if they contain host-owned `/etc` or `/usr` directories; their old Toolkit preparation receipts apply only to the old image hashes. No kernel rebuild is needed.
+
 The legacy `rebuild-minimal.sh` launcher still works and produces the new filenames. Existing SSH keys, USB address, partition labels, internal `minimal-*` commands, base OS `ID`/`VERSION_ID`, and the `images-minimal/` directory are unchanged. New builds set hostname `minibanana`, `/etc/issue` and release display name to MiniBanana OS. Use the companion toolkit update, which accepts both old and new identities and ZIP filenames. No bootloader or early boot splash assets are changed.
+
+## Experimental MSS clock build (native host only)
+
+The RF-initialization firmware crash (`rfgsm_msm_init`, error 157) remains unresolved. To investigate the MSS AXI clock dependency from Bananarchy patch `0012`, the separate launcher below omits only the `gcc_mss_q6_bimc_axi_clk` reparenting hunk in a fresh copy of the reviewed source. This restores the original DDR-derived parent; it does not change the Boot ROM proxy clock, PLL vote clear or other standby optimizations. The normal MiniBanana build is unchanged.
+
+```sh
+./scripts/build-minimal-mss-clock-experiment.sh --prepare-only
+./scripts/build-minimal-mss-clock-experiment.sh
+```
+
+The first command prepares and validates a copy without downloading or compiling. The second builds natively on the Ubuntu host using an existing ARM hard-float cross compiler (`arm-linux-gnueabihf-gcc` by default; `CROSS_COMPILE` may select another installed prefix). It does not use Docker, a chroot, `sudo`, or install host packages. Required host tools/development files are `build-essential`, `bc`, `bison`, `flex`, `libssl-dev`, `libelf-dev`, `perl`, `python3`, `device-tree-compiler`, `patch`, `curl`, `tar`, `xz-utils`, `zstd`, `binutils-arm-linux-gnueabihf`, `gcc-arm-linux-gnueabihf`, and `kmod` (`modinfo`). Install missing prerequisites manually if needed; the launcher fails closed rather than changing the host. The build downloads the tagged Linux 6.12.1-msm8916 source over HTTPS and needs network access and several GB of free disk space.
+
+If prerequisites are missing, install them manually (the launcher never runs this):
+
+```sh
+sudo apt install build-essential bc bison flex libssl-dev libelf-dev perl python3 device-tree-compiler patch curl tar gzip xz-utils zstd openssl binutils-arm-linux-gnueabihf gcc-arm-linux-gnueabihf kmod
+```
+
+If the full build has already exported its artifacts but verification stopped (for example, the R2 shell-test error), use verification-only mode with the exact retained workspace path printed by that build:
+
+```sh
+./scripts/build-minimal-mss-clock-experiment.sh --verify-existing /absolute/path/to/minibanana-mss-clock.XXXXXXXX
+```
+
+This mode checks the original input and production manifests, pinned source archive, experimental patch and clock source, resolved config, compiled release, exported kernel/System.map, selected module inventory, compiled module copies, compressed modules, ELF format, vermagic and dependency lists. It regenerates verification reports only inside the existing workspace; it does not invoke `make`, download, re-export or modify the project artifacts. A missing export or incompatible module still fails; verification-only mode cannot repair an incomplete export. Use the original build's cross-compiler selection. These checks do not prove complete installed module-tree ABI compatibility or hardware operation.
+
+### Matched native control and pair audit
+
+The control retains the complete original patch `0012`, including the XO parent of `gcc_mss_q6_bimc_axi_clk`. It uses the same native build pipeline and the previously verified experiment archive. Supply the exact experiment workspace, not the project root:
+
+```sh
+HOSTCC=gcc CROSS_COMPILE=arm-linux-gnueabihf- JOBS=8 \
+  ./scripts/build-minimal-mss-clock-experiment.sh --control /absolute/path/to/minibanana-mss-clock.XXXXXXXX
+```
+
+Use the original experiment's host compiler, cross-prefix and job count (the example is for the Ubuntu GCC build with eight jobs). The launcher revalidates the existing experimental exports and pinned archive, then creates a fresh `minibanana-mss-control.*` sibling workspace. Before compilation it requires identical recorded build settings, input manifests, reference config and resolved `.config`, plus exact equality of all source files touched by the applied patches except the one MSS clock-parent hunk. It automatically compares both sets of selected exported modules (inventory, vermagic, dependencies and undefined-symbol sets), exported DTBs and checks that the two zImages differ. `--prepare-only --control` copies the reviewed inputs unchanged without compiling; it is not a paired-build verification.
+
+To repeat both export checks and the pair audit without compilation or download:
+
+```sh
+./scripts/build-minimal-mss-clock-experiment.sh --compare \
+  /absolute/path/to/minibanana-mss-control.XXXXXXXX \
+  /absolute/path/to/minibanana-mss-clock.XXXXXXXX
+```
+
+Both workspaces must be retained. The original experiment did not record executable hashes for the historical toolchain; matching recorded build settings and resolved config cannot prove exact historical toolchain identity. The source comparison covers all patch-touched files, not every unmodified kernel source file. The selected modules are not the complete installed module tree, and matching undefined-symbol sets does not prove symbol resolution, structure layout or ABI safety. `KBUILD_MODPOST_WARN=1` still requires warning review. Neither kernel is deployable until the full installed module-tree ABI and physical verification requirements are satisfied. No project or device artifacts are changed.
+
+### Strict full-module pair build (host only)
+
+After the matched pair passes its preliminary audit, use the retained workspace paths and the original compiler settings:
+
+```sh
+HOSTCC=gcc CROSS_COMPILE=arm-linux-gnueabihf- JOBS=8 \
+  ./scripts/build-minimal-mss-clock-experiment.sh --full-modules \
+    /absolute/path/to/minibanana-mss-control.XXXXXXXX \
+    /absolute/path/to/minibanana-mss-clock.XXXXXXXX
+```
+
+This first repeats the existing pair audit. It copies each compiled kernel tree into a fresh private `full-modules.*` directory inside its original workspace (reflink when supported; otherwise a full copy). Allow substantial additional disk space for both copies, full build outputs and installed module trees. Some objects may need recompilation after relocation. It regenerates the full symbol table and builds the kernel and all configured in-tree modules with `KBUILD_MODPOST_WARN` unset/empty, then builds the two project external modules against the full `Module.symvers` with strict MODPOST. The installation prefix is exclusively the private `root/` directory. `depmod -e -F` checks that installation against the matching `System.map`; diagnostics abort the run. No host modules are installed.
+
+The audit checks `modules.order` coverage, the prior selected modules, ARM ELF32, vermagic, installed dependency coverage, full symbol export/import inventories, matching resolved configurations and built-in module metadata. It records current tool executable hashes, isolated installed file checksums and build artifact checksums, and compares the complete configured pair. The existing R3/R4 artifacts are preserved. Use the newly built kernel and its own module tree together for any later separately approved integration, not the old preliminary zImage. Reports and the two stage paths are under the printed `full-pair.*` directory. Failures retain the private stages for inspection; do not bypass MODPOST or depmod diagnostics.
+
+This builds all modules configured in these sources plus the two project external modules; it does **not** establish coverage of every module in the actual installed postmarketOS/MiniBanana rootfs. A separate installed-image inventory and integration review, and physical verification, are still required. Historical compiler identity and the earlier patch-touched-only source comparison remain limitations. No phone operation or production artifact replacement is performed.
+
+The launcher checksum-checks the reviewed kernel builder and patch, uses the same patch series and selected module/DTB build targets, and modifies only a temporary copy of patch `0012`. Each invocation prints its separate `minibanana-mss-clock.*` sibling workspace; source, source digest, output hashes and checks remain there. The normal source tree, prebuilt kernel, generated overlay and phone are not written. The experimental build uses the host's cross-toolchain rather than Alpine's packaged cross-toolchain, so compiler/toolchain differences must be considered when interpreting results.
+
+The source download tries the direct GitHub codeload endpoint first and then the regular GitHub archive endpoint. The archive is checked against the published postmarketOS SHA-512 for this exact v6.12.1-msm8916 source tag before extraction. If you already have the exact archive, supply it without another download using `KERNEL_SOURCE_TARBALL=/absolute/path/to/linux-6.12.1-msm8916.tar.gz ./scripts/build-minimal-mss-clock-experiment.sh`; the same checksum is enforced.
+
+The launcher compares semantic Kconfig symbol values rather than byte-for-byte generated config text. It permits only compiler/binutils identity and link-test capability metadata to differ. It also permits `CONFIG_GCC_PLUGINS` to resolve from `y` to `n` only when the selected cross-compiler lacks `plugin-version.h`, the shipped config has no active `GCC_PLUGIN_*` feature, and `CONFIG_RANDSTRUCT_NONE=y`; any other kernel-option difference aborts. In the current Ubuntu toolchain, GCC is 15.2.0 like the shipped Alpine compiler, but the assembler/linker are binutils 2.46.0 rather than the shipped 2.45.1, so this is a native build-validation toolchain, not a byte-for-byte reproduction of the production toolchain. The launcher checks exported modules for ARM ELF32 format, matching vermagic and matching dependency lists against existing prebuilt modules. The module build retains the upstream builder's `KBUILD_MODPOST_WARN=1` behavior; review any unresolved-symbol/modpost warnings in the build output rather than treating them as a pass. These are preliminary checks, not proof of ABI compatibility with every installed module. A successful matched-control pair audit, complete installed module-tree compatibility review and physical verification are still required. Do not install these artifacts or copy them over production prebuilt files. This is not a confirmed firmware fix. Any deployment or modem activation experiment requires separate approval, a verified recovery image and factory partition read-only protection. The modem remains OFF by default.
+
+### Matched ROM pair (host only)
+
+Use the **R5 strict full-module pair** report directory, not the earlier selected-module output or production prebuilt kernel:
+
+```sh
+./scripts/build-minimal-mss-rom-pair.sh \
+  /absolute/path/to/minibanana-mss-control.XXXXXXXX/full-pair.XXXXXXXX \
+  ~/.ssh/bananarchy-minimal.pub
+```
+
+The launcher rechecks the full-build and installed-module manifests, original kernel input and production checksums, pair audit reports, clock source and matching standalone Argon DTB. It stages regular files only (no host `build` or `source` symlinks). `--prepare-only` before the report directory validates and copies the payloads without sudo, chroot, downloads or image creation. Keep the original build workspaces and report directory unchanged. Use a trusted local checkout and trusted build workspaces; hashes detect accidental drift, not tampering by someone who can also replace the manifests. The previous R5 historical compiler and patch-touched source audit limitations still apply.
+
+The normal native builder remains the default. Paired mode installs packages and prepares the common userspace once in a temporary Alpine chroot; both variants use copies of that same base, including the package database and machine ID. Each receives its corresponding full-build zImage, System.map, config and complete installed module tree plus the same verified Argon DTB. The packaged module files are replaced entirely, and every original package module name must be covered by the replacement tree or its built-ins. Strict depmod, required boot modules, initramfs module bytes/dependency closure and Android boot payload are checked. Each ROM gets distinct boot/root UUIDs; MBR geometry, filesystem checks, UUIDs, extracted module bytes and boot files are checked before publishing the pair. No kernel compilation is requested. The existing small keypad/TUI cross-compilation and Alpine package installation inside the temporary chroot are unchanged. Allow several additional GB in `/var/tmp` and the project parent directory; output can be large. The host launcher installs no host packages.
+
+The new sibling `minibanana-mss-rom-pair.*` workspace contains the staged payload and, only after both images pass, `out/roms/control/` and `out/roms/experiment/`. Each contains the usual `minibanana-os-nokia-argon.img`, diagnostic `boot-minibanana-os-nokia-argon.img`, a partition UUID receipt and kernel-payload checksum receipt. `out/roms/SHA256SUMS` records both variants and the common package DB digest. Keep the directory labels; the standard ROM filenames are intentionally unchanged for toolkit compatibility. Never mix the two boot and module sets. The image package database still describes the original package installation; updating the kernel package on device could overwrite the matched modules and invalidate the experiment. Do not use both test images as concurrent daily-use installations.
+
+Offline verification does not establish boot or modem behavior. No phone access, flashing, factory writes or automatic installation is performed. Preserve the known-working ROM and review the toolkit capacity/identity checks and rollback separately before any approved device test. The modem stays OFF at boot; the diagnostic boot image is not a userdata ROM.
 
 ## Console and keypad
 
@@ -33,6 +122,15 @@ After OpenRC initializes, tty1 starts the fullscreen retro terminal UI (`minimal
 
 Settings > About shows MiniBanana OS, Nokia 8110 4G (`nokia-argon`), the installed base `VERSION_ID`, the running kernel and architecture, and credits to Luxferre/Bananarchy, Alpine Linux, postmarketOS/Nura, Linux and LK2nd. No separate MiniBanana version number is assumed.
 
+## Display and applications
+
+Settings > Display stores independent inactivity settings in `/root/.minibanana-display` (private, atomic file replacement): Auto dim (Off, 10, 15, 30 or 60 seconds; default 30), Screen timeout (Off, 30, 60, 120 or 300 seconds; default 60), and Brightness (Current/system, 25, 50, 75 or 100 percent of the reported backlight maximum, rounded to a nonzero hardware level). Dimming halves the current backlight level; any key restores it. Screen timeout uses the existing blank/lock path; the first keypad input wakes without selecting a menu action, and an existing PIN must still be entered. The original manual cover/power lock and separate credential-screen timeout are unchanged. These timers cover interactive TUI waits, not the root terminal, shell fallback or blocking commands. This is backlight/framebuffer control, not system suspend. On-device brightness levels, blanking and keypad wake require verification.
+
+Notes and Browser are separate Home menu entries after Power. Scroll down past Power, or Up from the first item to reach Browser and Up again for Notes. The original numeric shortcuts 1–9 are unchanged.
+
+- **Notes:** Up to 32 local notes of 1,023 printable ASCII characters each; long text wraps on screen. Use New note, select an existing note to View/Edit/Delete, and confirm deletion. The existing multi-tap editor supports cursor movement, cancellation and an extended symbol menu. Notes are private files (`/root/.minibanana-notes/01.txt` etc., directory 0700, files 0600), saved atomically and retained across reboot. They are not encrypted, and a fresh userdata installation replaces them. No multiline formatting or synchronization.
+- **Browser:** Choose Enter URL to open the keypad editor (prefilled `https://`), or Google to open the built-in `https://www.google.com` bookmark. Opening the Browser menu does not make a network request. Scroll the rendered page, then OK/Back to page actions: Open link, New address, Back page, Reload or Read page. Back from page actions returns to the Browser start menu and clears that browsing session; Back again or Home returns to the main menu. It displays plain text/HTML and up to 16 links, with eight addresses of session history. Each request runs a short-lived Python 3 standard-library renderer as the unprivileged `nobody` account with supplementary groups removed and no-new-privileges. It verifies certificates using the CA bundle, rejects non-HTTPS URLs and redirects, accepts only text content, and bounds fetched bytes (256 KiB), rendered text (16 KiB), memory and time (20 seconds per request). No JavaScript, images, downloads, login forms, cookies or saved browsing history. Set an accurate device date/time and connect WLAN before browsing; certificate failures are not bypassed. During the bounded loading operation input is not processed. `python3` and `ca-certificates-bundle` are explicit target dependencies; no background browser process. Live TLS, target package size and ARM/hardware behavior remain unverified.
+
 ## Main menu and modem power
 
 | Option | Function |
@@ -46,6 +144,8 @@ Settings > About shows MiniBanana OS, Nokia 8110 4G (`nokia-argon`), the install
 | 7 | Keypad and CLI help |
 | 8 | Terminal (exit returns to menu) |
 | 9 | Reboot, power off, reboot to Fastboot, or Recovery via Fastboot, with confirmation |
+| Scroll after 9 | Notes |
+| Scroll after Notes | Browser |
 
 The Power menu uses the existing `leds-msm8905-torch` reboot-mode module to request `bootloader`, then calls the normal reboot command. If the module or mode parameter is unavailable it reports an error instead of silently doing a normal reboot. The module does not implement a direct recovery target: choose **Reboot to recovery**, confirm, then select Recovery mode in lk2nd (a compatible recovery image must already be installed). No raw partition writes or forced reboot are used. Both special reboot paths require hardware verification.
 
@@ -53,7 +153,7 @@ The modem stack is not enabled in any OpenRC boot runlevel. `minimal-modem on` s
 
 ## Connectivity and sharing
 
-Option 4 opens Connectivity: WLAN networks, Mobile hotspot, WLAN repeater, USB tethering, and Connection status. Existing `wifi` CLI command names are unchanged. Sharing is IPv4-only, off on boot, and limited to one active mode at a time. Mobile hotspot requires the modem to be enabled and a working default mobile-data route; it temporarily takes WLAN out of NetworkManager control and restores the previous WLAN profile on stop. WLAN repeater requires an existing 2.4 GHz station connection, a reported concurrent managed/AP interface combination, and successful virtual AP creation on the same channel. If the firmware does not support this, it fails without intentionally disconnecting the upstream station. Both AP modes require an SSID and an 8–63-character ASCII WPA2 passphrase, entered in a masked field. Passphrases are read on stdin and stored only in a restricted temporary hostapd configuration, removed after start or cleanup. No default hotspot password is installed.
+Option 4 opens Connectivity: WLAN networks, Mobile hotspot, WLAN repeater, USB tethering, and Connection status. WLAN networks shows only Enable WLAN when the radio is disabled, the connection actions and Disable WLAN when enabled, and Retry status when NetworkManager cannot report the state. The menu rechecks radio state on each return; it does not poll continuously. Existing `wifi` CLI command names are unchanged. Sharing is IPv4-only, off on boot, and limited to one active mode at a time. Mobile hotspot requires the modem to be enabled and a working default mobile-data route; it temporarily takes WLAN out of NetworkManager control and restores the previous WLAN profile on stop. WLAN repeater requires an existing 2.4 GHz station connection, a reported concurrent managed/AP interface combination, and successful virtual AP creation on the same channel. If the firmware does not support this, it fails without intentionally disconnecting the upstream station. Both AP modes require an SSID and an 8–63-character ASCII WPA2 passphrase, entered in a masked field. Passphrases are read on stdin and stored only in a restricted temporary hostapd configuration, removed after start or cleanup. No default hotspot password is installed.
 
 USB tethering shares the active mobile or WLAN IPv4 default route via the existing `usb0` gadget and `172.16.42.1` phone address; the existing key-only SSH rule for `172.16.42.0/24` is preserved. While enabled, dnsmasq replaces any existing initramfs DHCP daemon for the `172.16.42.2` client address and advertises router/DNS options. Renew the laptop's DHCP lease if needed. Stopping restores the previous DHCP daemon if it was active. No USB profile reactivation or gadget rebind is performed, but continuous SSH access is not yet verified. AP and USB sharing use a dedicated nftables table and restore the prior IPv4 forwarding setting when stopped. No IPv6 sharing is implemented. Status reports partial/unavailable if the selected route or daemons disappear; stop sharing before changing the upstream. `minimal-sharing status` and `minimal-sharing off` also work from the local terminal. `iw`, `hostapd`, `dnsmasq`, and `nftables` are added to the minimal image; the already installed `font-terminus` is made explicit. No sharing service is enabled in boot runlevels.
 
@@ -76,7 +176,7 @@ Hardware AP/repeater capability, DHCP/DNS/NAT, actual SSH continuity, console-fo
 | `data on APN`, `data status`, `data off` | Control the dedicated `minimal-cellular` profile; use your carrier's APN |
 | `battery`, `contacts list`, `contacts add "NAME" NUMBER`, `contacts find NAME` | Battery and local contact file |
 
-Use `minimal-modem on` to start the modem stack, then `network on` before scanning if the cellular radio is disabled. SIM and supported carrier coverage are required. The wrappers refuse ambiguous modem selection and propagate tool failures. Wi-Fi is managed by NetworkManager with wpa_supplicant. D-Bus call/SMS events update the TUI status marker instead of writing over the screen; no separate ring daemon is provided. Contacts are local (not SIM-synchronized), and SMS is single-line. Calls use ModemManager, upstream q6voiced config and experimental analog mixer routing; remote hangup does not automatically reset the mixer. VoLTE/IMS, emergency calls, automatic ring audio, SIM PIN workflows, multiple simultaneous calls, cellular data stability and all physical telephony functions remain unverified. Carrier support may require IMS, which this profile does not ship. Do not rely on it for emergency or essential calls. The previous no-SIM test detected the modem after two firmware crashes; the crash cause is unresolved. A later SIM-slot-1 diagnostic reproduced a fatal GSM firmware error during UIM initialization (`rfgsm_msm_init`, code 157); the detached startup worker subsequently left ModemManager running after the modem processor was offline. Manual shutdown restored OFF. The minimal UIM startup opt-outs address the detached worker path, not the firmware crash. Factory RMTFS writes stay disabled. The upstream modem helpers also contain optional Python paths not shipped in this profile, so their dependent features are not guaranteed.
+Use `minimal-modem on` to start the modem stack, then `network on` before scanning if the cellular radio is disabled. SIM and supported carrier coverage are required. The wrappers refuse ambiguous modem selection and propagate tool failures. Wi-Fi is managed by NetworkManager with wpa_supplicant. D-Bus call/SMS events update the TUI status marker instead of writing over the screen; no separate ring daemon is provided. Contacts are local (not SIM-synchronized), and SMS is single-line. Calls use ModemManager, upstream q6voiced config and experimental analog mixer routing; remote hangup does not automatically reset the mixer. VoLTE/IMS, emergency calls, automatic ring audio, SIM PIN workflows, multiple simultaneous calls, cellular data stability and all physical telephony functions remain unverified. Carrier support may require IMS, which this profile does not ship. Do not rely on it for emergency or essential calls. The previous no-SIM test detected the modem after two firmware crashes; the crash cause is unresolved. A later SIM-slot-1 diagnostic reproduced a fatal GSM firmware error during UIM initialization (`rfgsm_msm_init`, code 157); the detached startup worker subsequently left ModemManager running after the modem processor was offline. Manual shutdown restored OFF. The minimal UIM startup opt-outs address the detached worker path, not the firmware crash. Factory RMTFS writes stay disabled. The browser now adds Python 3; optional upstream modem-helper Python dependencies and their dependent features remain unverified. See README.md for the 16 December 2026 modem investigation record and negative clock experiments.
 
 ## Testing and recovery
 

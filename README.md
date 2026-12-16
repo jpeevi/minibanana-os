@@ -8,11 +8,13 @@ MiniBanana OS is an experimental, keypad-first Linux system for the Nokia 8110 4
 
 - Retro fullscreen terminal UI with pixel-style icons, softkeys and physical keypad navigation.
 - Configurable fullscreen TUI lock: short power press or keypad-cover closure blanks the backlight; opening the cover or pressing power wakes the previous screen directly when no credential is configured, or the authentication screen when one is set. Settings > Lock screen offers optional numeric 4–8 digit PIN setup, independent cover/power triggers and a locked-screen timeout (no default credential). New PIN creation is restricted to Settings, except authenticated legacy-password migration. This is not system-wide authentication.
+- Settings > Display offers configurable inactivity dimming (default 30 seconds), screen timeout (default 60 seconds), keypad wake and brightness. The optional PIN still applies after automatic sleep.
+- Notes and Browser are direct Home menu entries after Power; Browser offers manual HTTPS addresses and a built-in Google bookmark. The original nine numeric shortcuts are retained.
 - Settings > About shows the device, installed base version, running kernel and architecture, and upstream credits.
 - Multi-tap text entry, local contacts, phone and messaging interfaces, battery and numeric WLAN/primary-SIM reception in a dual-slot status header (unavailable and unverified VoLTE values are marked unknown).
 - Manual modem control: OFF at every boot; startup verifies ModemManager readiness and attempts rollback on failure or interruption; the minimal UIM startup skips upstream detached registration and redundant USB gadget setup; the modem menu exposes only Enable modem while off, and SIM selection, radio modes and operator selection while on.
 - Verbose command results use a compact 12-pixel Terminus font when supported; menus, lock screen and the root terminal retain their original fonts.
-- WLAN management, on-demand mobile hotspot, conditional WLAN repeating and IPv4 USB tethering.
+- WLAN management (only Enable WLAN when off; connection options when on), on-demand mobile hotspot, conditional WLAN repeating and IPv4 USB tethering.
 - Local Linux terminal and public-key-only root SSH over USB. Device status > SSH fingerprint shows the full ED25519 SHA-256 host-key fingerprint for verification without the phone terminal.
 - Alpine-based ARMv7 userspace, OpenRC and the inherited patched Linux 6.12.1-msm8916 kernel.
 - Native Linux-host image builder without Docker or QEMU, with a numbered shell-menu fallback on the phone.
@@ -57,6 +59,10 @@ The legacy `rebuild-minimal.sh` launcher remains available. The builder does not
 
 See [MINIMAL.md](./MINIMAL.md) for the complete build guide, controls, command reference and limitations.
 
+### Experimental matched MSS ROM pair
+
+After the separate native MSS clock control/experiment full-module pair passes, use `scripts/build-minimal-mss-rom-pair.sh` with its `full-pair.*` report directory and the existing SSH public key. It uses the native builder once for a shared base rootfs and generates separately verified images in a new sibling workspace, not `images-minimal/`. See [MINIMAL.md](./MINIMAL.md#matched-rom-pair-host-only) for prerequisites, checks and limitations. This does not install either ROM or establish modem reliability.
+
 ## MiniBanana OS Toolkit
 
 The companion [MiniBanana OS Toolkit](https://github.com/jpeevi/minibanana-toolkit) provides ROM inspection, preparation, installation safeguards and device diagnostics. It supports both MiniBanana OS and the previous Bananarchy Minimal image identity.
@@ -66,11 +72,20 @@ The normal installation workflow targets userdata only. Installing a ROM replace
 ## Security and limitations
 
 - USB SSH is key-only; the builder installs the owner's public key and the toolkit does not patch SSH configuration.
+- The minimal builder copies project overlays without inheriting checkout owners or writable group/other permissions. It preserves unrelated package metadata and checks overlay paths, privileged parents and SSH-key ownership in the staging tree and resulting ext4 image. Rebuild earlier images with inherited host ownership; do not reuse their preparation receipts.
 - Physical access grants access to the local root terminal; the TUI PIN is not a system-wide access control.
 - Factory modem storage remains read-only through the RMTFS configuration.
 - A physical SIM initialization test reproduced a GSM modem firmware crash; suppressing the detached startup worker addresses the observed service lifecycle defect, not the firmware fault. Automatic carrier registration after this change is unverified.
 - Cellular and sharing services are disabled at boot. SIM registration, calls and audio, SMS, mobile data, live sharing and the new image's physical boot and rendering still require hardware verification.
 - This is an experimental system, not a validated daily-use or recovery OS. Do not depend on it for essential or emergency communication.
+
+## Modem investigation — 16 December 2026
+
+The Nokia Argon GSM firmware crash remains unresolved: requesting DMS online reproduced `rfgsm_msm_init` error 157 from `rxlm_update_stat`, including without a SIM. Matched native kernel/ROM experiments restoring the MSS AXI clock parent and, separately, retaining the Boot ROM AHB clock both reproduced the fault. Neither experimental clock change is a production fix or should be merged into the normal kernel.
+
+The final passive hardware diagnostic passed: all 18 file-backed loadable modem segments matched their ELF program headers and sizes; the absent segments are zero-fill and the one-byte segment is non-loadable. The loader's `dirname` warning is cosmetic on Argon (no `firmware-name` property, correct runtime firmware path). RMTFS 1.3-r0 ran non-verbosely with `-s -P -r`, returned no logged errors, and both read-only DMS queries succeeded. The modem reported `shutting-down` mode and firmware revision `MPSS.JO.3.0.c4-00102-8909_GEN_PACK-1`. No new fatal IRQ or crash log entries appeared; graceful shutdown and independent SSH checks confirmed MSS offline, RMTFS stopped and factory mounts read-only. The SSCTL shutdown timeout and WCNSS sysmon warnings remain; neither is established as the cause.
+
+Passive initialization does not establish online RF, NV/calibration integrity or modem hardware health. Investigation is suspended pending actionable reference evidence; keep the modem OFF by default, preserve read-only RMTFS and factory partitions, and do not repeat speculative activation or clock changes. The matched experimental ROMs are not daily-use releases.
 
 ## Testing
 

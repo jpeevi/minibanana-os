@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if b'\x1b[7mSelect\x1b[' not in frame:
                 continue
             title = re.search(rb'\x1b\[3;1H\x1b\[K([^\x1b]+)', frame).group(1).decode()
-            entries = re.findall(rb'\x1b\[(\d+);1H(\x1b\[7m\x1b\[K)?([P@CW#B*S!>+xU]) ([^\x1b]+)', frame)
+            entries = re.findall(rb'\x1b\[(\d+);1H(\x1b\[7m\x1b\[K)?([P@CW#B*S!>+xUNG]) ([^\x1b]+)', frame)
             assert entries, (title, frame)
             assert [int(e[0]) for e in entries] == grid[:len(entries)], (title, entries, grid)
             assert sum(bool(e[1]) for e in entries) == 1, (title, entries)

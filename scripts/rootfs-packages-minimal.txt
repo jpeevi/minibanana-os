@@ -1,4 +1,4 @@
-# Argon minimal profile: no Sxmo, X11, browser or applications.
+# Argon minimal profile: no Sxmo or X11.
 alpine-base
 postmarketos-base
 postmarketos-base-nofde
@@ -37,3 +37,7 @@ iw
 hostapd
 dnsmasq
 nftables
+
+# On-demand text-only HTTPS browser; no background service.
+python3
+ca-certificates-bundle
