@@ -2,8 +2,19 @@
 # Ubuntu/Linux host launcher for the existing Alpine image builder.
 # Requires trusted project sources: a root chroot is not a security sandbox.
 set -eu
-[ "$#" -eq 6 ] && [ "$(id -u)" -eq 0 ] || { echo 'Run rebuild-minibanana.sh as your normal user.' >&2; exit 2; }
+{ [ "$#" -eq 6 ] || [ "$#" -eq 7 ]; } && [ "$(id -u)" -eq 0 ] || { echo 'Run rebuild-minibanana.sh as your normal user.' >&2; exit 2; }
 BASE=$1 KEY=$2 HOST_UID=$3 HOST_GID=$4 ALPINE_MIRROR=$5 PMOS_MIRROR=$6
+PAIR=${7:-}
+if [ -n "$PAIR" ]; then
+  [ "$HOST_UID" -ne 0 ] && [ "$PAIR" = "$(realpath -e "$PAIR")" ] &&
+    [ "$(dirname "$PAIR")" = "$(dirname "$(realpath "$BASE")")" ] || { echo 'Invalid pair workspace.' >&2; exit 1; }
+  case "$(basename "$PAIR")" in minibanana-mss-rom-pair.????????) ;; *) exit 1 ;; esac
+  for d in "$PAIR" "$PAIR/payload" "$PAIR/out"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = "$HOST_UID" ] || exit 1
+  done
+  [ -z "$(ls -A "$PAIR/out")" ] || { echo 'Pair output directory is not empty.' >&2; exit 1; }
+  (cd "$PAIR/payload" && sha256sum -c --quiet ../payload.sha256)
+fi
 # Check before downloading anything. Never fall back to modifying host mounts.
 if ! unshare --mount --pid --fork --kill-child --propagation private /bin/true; then
   echo 'Cannot create private mount/PID namespaces. Use a normal Linux host with sudo; no host-mount fallback is used.' >&2
@@ -51,6 +62,7 @@ arm-linux-gnueabihf-gcc -std=gnu11 -Os -Wall -Wextra -Werror -static \
 chmod 0755 "$A/minimal-keypad" "$A/minimal-tui"
 mkdir -p "$A/bananarchy" "$A/images" "$A/proc" "$A/dev" "$A/tmp" "$A/rootfs"
 chmod 1777 "$A/tmp"
+if [ -n "$PAIR" ]; then mkdir "$A/mss-payload"; fi
 # No access to host disks, USB devices or the host's full /dev tree.
 for entry in 'null 3' 'zero 5' 'random 8' 'urandom 9'; do
   set -- $entry
@@ -65,15 +77,22 @@ printf '%s\n' 'Starting the MiniBanana OS Alpine/ARMv7 image builder (no Docker)
 # Separate mount/PID namespace; only source (read-only) and output are bound.
 # No target ARM executables are needed by the existing x86_64 build sequence.
 unshare --mount --pid --fork --kill-child --propagation private /bin/sh -eu -c '
-  a=$1; base=$2; uid=$3; gid=$4; alpine_mirror=$5; pmos_mirror=$6
+  a=$1; base=$2; uid=$3; gid=$4; alpine_mirror=$5; pmos_mirror=$6; pair=$7
   mount --bind "$base" "$a/bananarchy"
   mount -o remount,bind,ro,nosuid,nodev "$a/bananarchy"
-  mount --bind "$base/images-minimal" "$a/images"
+  output="$base/images-minimal"
+  mode=0
+  if [ -n "$pair" ]; then
+    output="$pair/out"; mode=1
+    mount --bind "$pair/payload" "$a/mss-payload"
+    mount -o remount,bind,ro,nosuid,nodev,noexec "$a/mss-payload"
+  fi
+  mount --bind "$output" "$a/images"
   mount -o remount,bind,nosuid,nodev "$a/images"
   mount -t proc -o nosuid,nodev,noexec proc "$a/proc"
   exec chroot "$a" /bin/busybox env -i \
     PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C \
-    HOST_UID="$uid" HOST_GID="$gid" \
+    HOST_UID="$uid" HOST_GID="$gid" MINIBANANA_MSS_PAIR="$mode" \
     BANANARCHY_ALPINE_MIRROR="$alpine_mirror" BANANARCHY_PMOS_MIRROR="$pmos_mirror" \
     /bin/sh -eu /bananarchy/scripts/build-minimal-container.sh
-' native-builder "$A" "$BASE" "$HOST_UID" "$HOST_GID" "$ALPINE_MIRROR" "$PMOS_MIRROR"
+' native-builder "$A" "$BASE" "$HOST_UID" "$HOST_GID" "$ALPINE_MIRROR" "$PMOS_MIRROR" "$PAIR"

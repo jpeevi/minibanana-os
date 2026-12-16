@@ -1,6 +1,9 @@
 #!/bin/sh
 # Uses the upstream cross-architecture apk/mkinitfs and partition layout.
 set -eu
+# Rootfs creation must not depend on the invoking host user or umask.
+umask 022
+[ "$(id -u):$(id -g)" = 0:0 ] || { echo "Root builder required" >&2; exit 1; }
 REPO=/bananarchy
 ROOTFS=/rootfs
 OVERLAY="$REPO/overlay/rootfs"
@@ -8,6 +11,11 @@ KVER=6.12.1-msm8916
 KERNEL="$REPO/prebuilt/kernel-$KVER"
 DEV="$REPO/devices/nokia-argon"
 DTB=qcom-msm8905-nokia-argon.dtb
+PAIR=${MINIBANANA_MSS_PAIR:-0}
+case "$PAIR" in 0|1) ;; *) exit 1 ;; esac
+if [ "$PAIR" = 1 ]; then
+  [ -d /mss-payload/control ] && [ -d /mss-payload/experiment ] || exit 1
+fi
 ALPINE_MIRROR="${BANANARCHY_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 PMOS_MIRROR="${BANANARCHY_PMOS_MIRROR:-https://mirror.nura.eco/postmarketos/v26.06}"
 cat > /etc/apk/repositories <<REPOS
@@ -20,12 +28,123 @@ cp "$REPO"/keys/*.rsa.pub /etc/apk/keys/
 apk add --no-cache busybox-static kmod postmarketos-mkinitfs boot-deploy \
   mkbootimg devicepkg-utils e2fsprogs e2fsprogs-extra util-linux sfdisk \
   coreutils glib android-tools zstd openssl python3 >/dev/null
+if [ "$PAIR" = 1 ]; then
+  for tool in debugfs modprobe depmod; do
+    command -v "$tool" >/dev/null || { echo "Missing chroot tool: $tool" >&2; exit 1; }
+  done
+fi
 mkdir -p "$ROOTFS/etc/apk/keys" "$ROOTFS/lib/apk/db" "$ROOTFS/var/cache/apk"
 cp /etc/apk/repositories "$ROOTFS/etc/apk/repositories"
 cp "$REPO"/keys/*.rsa.pub "$ROOTFS/etc/apk/keys/"
 PKGS=$(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/scripts/rootfs-packages-minimal.txt")
 # Intentional splitting of one-package-per-line manifest, just as upstream.
 apk --root "$ROOTFS" --arch armv7 add --initdb --no-scripts $PKGS
+# The host launcher may have created this private staging directory as 0700.
+chmod 0755 "$ROOTFS"
+
+# Merge project-owned trees without importing checkout directory metadata.
+# Existing package directories are never chowned or chmodded. Refuse unsafe
+# directory metadata or type conflicts instead of following destination links.
+copy_root_tree() {
+  python3 - "$1" "$2" <<'PYTREE'
+from pathlib import Path
+import os, shutil, stat, sys
+source, target = map(Path, sys.argv[1:])
+owner = (os.geteuid(), os.getegid())
+def require(ok, msg):
+    if not ok: raise SystemExit('ERROR: overlay: ' + msg)
+def merge(src, dst):
+    info = src.lstat()
+    mode = info.st_mode
+    try: old = dst.lstat()
+    except FileNotFoundError: old = None
+    if stat.S_ISDIR(mode):
+        if old is None:
+            dst.mkdir(mode=0o755)
+            dst.chmod(0o755)
+            old = dst.lstat()
+        require(stat.S_ISDIR(old.st_mode) and (old.st_uid, old.st_gid) == owner
+                and not old.st_mode & 0o022, 'unsafe destination directory: ' + str(dst))
+        for child in sorted(src.iterdir()): merge(child, dst / child.name)
+    else:
+        require(stat.S_ISREG(mode) or stat.S_ISLNK(mode), 'unsupported source: ' + str(src))
+        if old is not None:
+            require(stat.S_ISREG(old.st_mode) or stat.S_ISLNK(old.st_mode), 'type conflict: ' + str(dst))
+            dst.unlink()
+        if stat.S_ISLNK(mode):
+            dst.symlink_to(os.readlink(src))
+        else:
+            shutil.copyfile(src, dst)
+            dst.chmod(stat.S_IMODE(mode) & 0o755)
+            os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+        # The source owner is intentionally never copied.
+        new = dst.lstat()
+        require((new.st_uid, new.st_gid) == owner, 'unexpected destination owner: ' + str(dst))
+merge(source, target)
+PYTREE
+}
+
+# Audit the overlay paths and their privileged parents, both in the staging
+# tree and in the actual ext4 image. Do not change unrelated package metadata.
+audit_root_overlay() {
+  python3 - "$ROOTFS" "$REPO/minimal/rootfs" "$OVERLAY/usr/share/alsa/ucm2" "${1:-}" <<'PYAUDIT'
+from pathlib import Path
+import os, re, stat, subprocess, sys
+root, minimal, ucm = map(Path, sys.argv[1:4]); image = sys.argv[4]
+owner = (os.geteuid(), os.getegid())
+paths = {}
+def require(ok, msg):
+    if not ok: raise SystemExit('ERROR: rootfs ownership audit: ' + msg)
+def add(path, kind, link=None):
+    paths[path] = (kind, link)
+    for parent in path.parents:
+        paths.setdefault(parent, ('directory', None))
+def collect(src, prefix):
+    for entry in src.iterdir():
+        rel = prefix / entry.name; mode = entry.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            add(rel, 'directory'); collect(entry, rel)
+        elif stat.S_ISLNK(mode): add(rel, 'symlink', os.readlink(entry))
+        else:
+            require(stat.S_ISREG(mode), 'unsupported overlay entry: ' + str(entry))
+            add(rel, 'regular')
+collect(minimal, Path('/'))
+add(Path('/usr/share/alsa/ucm2'), 'directory')
+collect(ucm, Path('/usr/share/alsa/ucm2'))
+for name in 'wifi call calls answer hangup sms inbox network data signal battery contacts help'.split():
+    add(Path('/usr/local/bin') / name, 'symlink', 'phone')
+for name in ('minimal-keypad', 'minimal-tui'):
+    add(Path('/usr/local/sbin') / name, 'regular')
+add(Path('/etc/init.d/functions.sh'), 'symlink', '/usr/libexec/rc/sh/functions.sh')
+add(Path('/usr/libexec/rc/sh/functions.sh'), 'regular')
+add(Path('/root/.ssh/authorized_keys'), 'regular')
+add(Path('/etc/ssh/sshd_config'), 'regular')
+for path, (kind, link) in sorted(paths.items(), key=lambda row: (len(row[0].parts), str(row[0]))):
+    actual = root / str(path).lstrip('/')
+    info = actual.lstat()
+    actual_kind = 'directory' if stat.S_ISDIR(info.st_mode) else 'symlink' if stat.S_ISLNK(info.st_mode) else 'regular' if stat.S_ISREG(info.st_mode) else 'other'
+    mode = stat.S_IMODE(info.st_mode)
+    require(actual_kind == kind and (info.st_uid, info.st_gid) == owner, str(path) + ': wrong type or owner')
+    require(kind == 'symlink' or not mode & 0o022, str(path) + ': group/other writable')
+    require(link is None or os.readlink(actual) == link, str(path) + ': link target mismatch')
+    if path == Path('/'):
+        require(mode == 0o755, '/: expected 0755')
+    if path == Path('/root/.ssh/authorized_keys'):
+        require(mode == 0o600, str(path) + ': expected 0600')
+    if image:
+        result = subprocess.run(['debugfs', '-R', 'stat ' + str(path), image],
+                                text=True, capture_output=True, check=True).stdout
+        metadata = re.search(r'Type:\s+(\w+)\s+Mode:\s+([0-7]+)', result)
+        ids = re.search(r'User:\s+(\d+)\s+Group:\s+(\d+)', result)
+        require(metadata is not None and ids is not None, str(path) + ': missing image inode metadata')
+        require(metadata.group(1) == kind and int(metadata.group(2), 8) == mode
+                and tuple(map(int, ids.groups())) == owner, str(path) + ': image inode metadata differs')
+        if link is not None:
+            # These overlay links are short; debugfs reports their inline target.
+            require('Fast link dest: "' + link + '"' in result, str(path) + ': image link target differs')
+print(f'PASS: {len(paths)} root-owned overlay/privileged paths, safe permissions and symlinks' + (' in assembled root filesystem.' if image else ' in staging rootfs.'))
+PYAUDIT
+}
 
 # No full UI overlay: install only the exact upstream boot and modem files.
 copy_overlay() {
@@ -60,9 +179,7 @@ managed=1
 wifi.backend=wpa_supplicant
 NMEOF
 # Copy only the minimal terminal/phone layer, never the full GUI overlay.
-cp -a "$REPO/minimal/rootfs/." "$ROOTFS/"
-chown -R 0:0 "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin"
-chown 0:0 "$ROOTFS/etc/init.d/minimal-keypad" "$ROOTFS/etc/init.d/minimal-notify"
+copy_root_tree "$REPO/minimal/rootfs" "$ROOTFS"
 install -m755 /minimal-keypad "$ROOTFS/usr/local/sbin/minimal-keypad"
 install -m755 /minimal-tui "$ROOTFS/usr/local/sbin/minimal-tui"
 for name in wifi call calls answer hangup sms inbox network data signal battery contacts help; do
@@ -73,7 +190,7 @@ sed -i 's|^tty1::respawn:.*|tty1::respawn:/sbin/getty -n -l /usr/local/sbin/mini
 # Restore upstream voice daemon configuration and analog mixer definitions.
 copy_overlay etc/conf.d/q6voiced usr/share/q6voiced/q6voiced.conf
 mkdir -p "$ROOTFS/usr/share/alsa/ucm2"
-cp -a "$OVERLAY/usr/share/alsa/ucm2/." "$ROOTFS/usr/share/alsa/ucm2/"
+copy_root_tree "$OVERLAY/usr/share/alsa/ucm2" "$ROOTFS/usr/share/alsa/ucm2"
 # /run is tmpfs at boot. Make the mountpoint before the firmware service runs.
 sed -i '/^start() {/a\  mkdir -p /run/msm-firmware-loader || return 1' "$ROOTFS/etc/init.d/msm-firmware-loader"
 grep -Fq 'mkdir -p /run/msm-firmware-loader' "$ROOTFS/etc/init.d/msm-firmware-loader"
@@ -92,6 +209,9 @@ UIMEOF
 # Keep errors visible during modem bring-up.
 printf '%s\n' 'modemmanager_opts="--log-level=INFO"' > "$ROOTFS/etc/conf.d/modemmanager"
 
+# Production uses the unchanged upstream replacement set. Paired mode instead
+# installs the full R5 module tree separately into each cloned base rootfs.
+if [ "$PAIR" = 0 ]; then
 # Match kernel image and replacement modules to the same upstream ABI.
 MODROOT="$ROOTFS/lib/modules/$KVER/kernel"
 [ -d "$MODROOT" ] || { echo "Kernel package ABI mismatch: expected $KVER" >&2; exit 1; }
@@ -134,14 +254,18 @@ if [ -d "$MODROOT/drivers/input/misc" ]; then
 fi
 install -Dm644 "$KERNEL/dtbs/$DTB" "$ROOTFS/boot/$DTB"
 install -Dm644 "$KERNEL/dtbs/$DTB" "$ROOTFS/boot/dtbs/$DTB"
+fi
 install -Dm644 "$DEV/deviceinfo" "$ROOTFS/etc/deviceinfo"
 install -Dm644 "$DEV/deviceinfo" "$ROOTFS/usr/share/deviceinfo/device-nokia-argon"
 ln -sfn device-nokia-argon "$ROOTFS/usr/share/deviceinfo/deviceinfo"
+assign_boot_uuids() {
 BOOT_UUID=$(cat /proc/sys/kernel/random/uuid)
 ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
 mkdir -p "$ROOTFS/usr/lib/kernel-cmdline.d"
 printf 'pmos.boot_uuid=%s pmos.root_uuid=%s console=tty1 loglevel=3\n' "$BOOT_UUID" "$ROOT_UUID" > "$ROOTFS/usr/lib/kernel-cmdline.d/50-device-nokia-argon.conf"
 sed -i "s/a1b2c3d4-8110-4000-8000-000000000001/$BOOT_UUID/g; s/a1b2c3d4-8110-4000-8000-000000000002/$ROOT_UUID/g" "$ROOTFS/etc/fstab"
+}
+if [ "$PAIR" = 0 ]; then assign_boot_uuids; fi
 install -Dm644 "$DEV/nokia,argon-gc9305-v2-panel.bin" "$ROOTFS/lib/firmware/nokia,argon-gc9305-v2-panel.bin"
 install -Dm644 "$DEV/00-nokia-argon-display.files" "$ROOTFS/usr/share/mkinitfs/files/00-nokia-argon-display.files"
 MODULE_LIST=/usr/share/mkinitfs/modules/00-device-nokia-argon.modules
@@ -307,7 +431,141 @@ done
 if [ ! -f "$ROOTFS/usr/lib/ModemManager/libmm-plugin-qcom-soc.so" ] && ! grep -qaF mm_builtin_plugins_load "$ROOTFS/usr/sbin/ModemManager"; then
   echo 'Missing Qualcomm SoC ModemManager plugin' >&2; exit 1
 fi
-depmod -b "$ROOTFS" "$KVER"
+audit_root_overlay
+# Paired mode must replace every packaged kernel module, not overlay a subset.
+install_pair_kernel() {
+  payload=$1
+  python3 - "$ROOTFS" "$payload" "$KVER" <<'PYMOD'
+from pathlib import Path
+import re, shutil, sys
+root, payload = map(Path, sys.argv[1:3]); release=sys.argv[3]
+def need(ok,msg):
+    if not ok: raise SystemExit('ERROR: '+msg)
+def norm(p):
+    return re.sub(r'(?<=\.ko)\.(zst|xz|gz)$','',p.name).replace('-','_')
+def mods(p):
+    return [f for f in p.rglob('*') if norm(f).endswith('.ko') and (f.is_file() or f.is_symlink())]
+# Resolve usr-merge paths without allowing a host-side escape.
+base=(root/'lib/modules').resolve()
+other=root/'usr/lib/modules'
+need(not other.exists() or other.resolve()==base, 'Multiple independent packaged module trees')
+need(base.is_relative_to(root.resolve()) and base.is_dir(), 'Missing packaged module directory')
+need(set(p.name for p in base.iterdir())=={release}, 'Unexpected packaged kernel release(s)')
+tree=base/release
+need(tree.is_dir() and not tree.is_symlink(), 'Unexpected package module tree')
+source=payload/'modules'
+old=mods(tree); new=mods(source)
+need(old and new, 'Empty package or replacement module inventory')
+newnames=[norm(p) for p in new]
+need(len(newnames)==len(set(newnames)), 'Ambiguous replacement module names')
+builtin={norm(Path(l)) for l in (source/'modules.builtin').read_text().splitlines()}
+missing=sorted({norm(p) for p in old}-set(newnames)-builtin)
+need(not missing, 'Packaged module coverage missing: '+', '.join(missing))
+print(f'PASS: all {len(old)} packaged module paths covered by replacement modules or built-ins; installing {len(new)} R5 modules.')
+shutil.rmtree(tree)
+shutil.copytree(source,tree)
+# No old packaged kernel, DTB or initramfs can be selected by boot-deploy.
+boot=root/'boot'
+need(boot.is_dir() and not boot.is_symlink(), 'Unexpected /boot directory')
+shutil.rmtree(boot); boot.mkdir(mode=0o755)
+PYMOD
+  install -Dm755 "$payload/vmlinuz" "$ROOTFS/boot/vmlinuz"
+  install -Dm644 "$payload/System.map" "$ROOTFS/boot/System.map"
+  install -Dm644 "$payload/kernel-config" "$ROOTFS/boot/config"
+  install -Dm644 "$payload/$DTB" "$ROOTFS/boot/$DTB"
+  install -Dm644 "$payload/$DTB" "$ROOTFS/boot/dtbs/$DTB"
+  if ! depmod -a -e -F "$ROOTFS/boot/System.map" -b "$ROOTFS" "$KVER" > /tmp/mss-depmod.log 2>&1 || [ -s /tmp/mss-depmod.log ]; then
+    cat /tmp/mss-depmod.log >&2; echo 'Paired rootfs depmod failed or reported diagnostics.' >&2; exit 1
+  fi
+  # Confirm the early boot and ordinary boot module names resolve in this root.
+  for module in $(cat "$DEV/modules-initfs" "$ROOTFS/etc/modules"); do
+    modprobe -n -d "$ROOTFS" -S "$KVER" "$module" || { echo "Missing required module: $module" >&2; exit 1; }
+  done
+}
+
+# Check bytes in the initramfs, not just its name or vermagic. The existing
+# hook regenerates the initramfs dependency index; validate its complete closure.
+audit_pair_boot() {
+  payload=$1
+  python3 - "$ROOTFS" "$payload" "$KVER" "$DTB" "$DEV/modules-initfs" <<'PYBOOT'
+from pathlib import Path
+import gzip, lzma, re, struct, subprocess, sys
+root,payload=map(Path,sys.argv[1:3]); release,dtb=sys.argv[3:5]
+required=Path(sys.argv[5]).read_text().split()
+def need(ok,msg):
+    if not ok: raise SystemExit('ERROR: '+msg)
+def canonical(name):
+    return re.sub(r'(?<=\.ko)\.(zst|xz|gz)$','',name)
+def norm(name): return Path(canonical(name)).name.replace('-','_')
+def unpack(name,data):
+    if name.endswith('.zst'): return subprocess.run(['zstd','-dc'],input=data,stdout=subprocess.PIPE,check=True).stdout
+    if name.endswith('.xz'): return lzma.decompress(data)
+    if name.endswith('.gz'): return gzip.decompress(data)
+    return data
+source=payload/'modules'
+module_map={canonical(p.relative_to(source).as_posix()):p for p in source.rglob('*') if p.is_file() and canonical(p.name).endswith('.ko')}
+# Boot generator must use precisely the full-build kernel and matching DTB.
+boot=root/'boot'; z=(payload/'vmlinuz').read_bytes(); d=(payload/dtb).read_bytes()
+need((boot/'vmlinuz').read_bytes()==z and (boot/dtb).read_bytes()==d and (boot/'dtbs'/dtb).read_bytes()==d,'Boot file mismatch')
+need((boot/'System.map').read_bytes()==(payload/'System.map').read_bytes() and (boot/'config').read_bytes()==(payload/'kernel-config').read_bytes(),'Boot metadata mismatch')
+archives=[boot/'initramfs']
+if (boot/'initramfs-extra').is_file(): archives.append(boot/'initramfs-extra')
+main=set()
+for archive in archives:
+    data=gzip.decompress(archive.read_bytes()); pos=0; files={}; trailer=False
+    while pos+110<=len(data):
+        h=data[pos:pos+110]; need(h[:6] in (b'070701',b'070702'),'Invalid initramfs cpio header')
+        size=int(h[54:62],16); n=int(h[94:102],16); end=pos+110+n
+        need(n>0 and end<=len(data) and data[end-1:end]==b'\0','Invalid cpio name')
+        name=data[pos+110:end-1].decode(); name=name.removeprefix('./')
+        start=(end+3)&~3; pos=(start+size+3)&~3
+        need(start+size<=len(data),'Truncated cpio entry')
+        if name=='TRAILER!!!': trailer=True; break
+        need(not name.startswith('/') and '..' not in Path(name).parts and name not in files,'Invalid or duplicate cpio path: '+name)
+        files[name]=data[start:start+size]
+    need(trailer and not any(data[pos:]),'Invalid or trailing initramfs data')
+    bases=['usr/lib/modules/'+release+'/', 'lib/modules/'+release+'/']
+    found={}
+    for name,raw in files.items():
+        if not canonical(name).endswith('.ko'): continue
+        prefix=next((p for p in bases if name.startswith(p)),None)
+        need(prefix is not None,'Unexpected initramfs module release/path: '+name)
+        key=canonical(name[len(prefix):]); p=module_map.get(key)
+        need(p is not None and key not in found,'Unmatched or duplicate initramfs module: '+name)
+        need(unpack(name,raw)==unpack(p.name,p.read_bytes()),'Initramfs module bytes differ: '+name)
+        found[key]=name
+    for prefix in bases:
+        subset={name for name in found.values() if name.startswith(prefix)}
+        if not subset: continue
+        dep=files.get(prefix+'modules.dep',b''); need(dep,'Missing initramfs modules.dep')
+        entries=set()
+        for line in dep.decode().splitlines():
+            left,right=line.split(':',1); name=prefix+left
+            need(name in subset and name not in entries and all(prefix+x in subset for x in right.split()),'Incomplete initramfs dependency closure: '+line)
+            entries.add(name)
+        need(entries==subset,'Incomplete initramfs dependency inventory')
+    if archive==archives[0]: main=set(norm(k) for k in found)
+    print(f'PASS: {archive.name}: {len(found)} exact matching modules and dependency closure.')
+builtin={norm(l) for l in (source/'modules.builtin').read_text().splitlines()}
+need(all(norm(n+'.ko') in main|builtin for n in required),'Required early modules missing from main initramfs')
+# Android legacy boot header v0: kernel payload must be zImage+Argon DTB,
+# ramdisk must match the separately generated initramfs (or concatenated extra).
+b=(boot/'boot.img').read_bytes()
+need(b[:8]==b'ANDROID!' and len(b)>=2048,'Invalid Android boot image')
+ks,_,rs,_,ss,_,_,page,version=struct.unpack_from('<9I',b,8)
+need(page==2048 and version==0 and ss==0 and ks>0 and rs>0,'Unexpected boot header geometry')
+k=b[page:page+ks]; offset=page+((ks+page-1)//page)*page; r=b[offset:offset+rs]
+need(k==z+d,'Boot image does not contain exact zImage + Argon DTB')
+ramdisks=[archives[0].read_bytes(),b''.join(a.read_bytes() for a in archives)]
+need(r in ramdisks and len(r)==rs,'Boot image ramdisk differs from generated initramfs')
+print('PASS: Android boot image kernel, DTB and ramdisk bytes verified.')
+PYBOOT
+}
+
+finish_image() (
+DEST=$1
+payload=${2:-}
+if [ -z "$payload" ]; then depmod -b "$ROOTFS" "$KVER"; fi
 
 # Native x86_64 mkinitfs helper sequence from rebuild-image.sh.
 rm -rf "$ROOTFS/tmp/hostbin"
@@ -359,6 +617,10 @@ fi
 for arg in "pmos.boot_uuid=$BOOT_UUID" "pmos.root_uuid=$ROOT_UUID"; do
   grep -Fq "$arg" "$ROOTFS/boot/extlinux/extlinux.conf" || { echo "Missing boot partition selector: $arg" >&2; exit 1; }
 done
+if [ -n "$payload" ]; then
+  audit_pair_boot "$payload"
+  [ "$(sha256sum "$ROOTFS/lib/apk/db/installed" | cut -d' ' -f1)" = "$BASE_PACKAGE_DIGEST" ] || { echo 'Shared package database changed.' >&2; exit 1; }
+fi
 rm -rf "$ROOTFS/var/cache/apk"
 mkdir -p "$ROOTFS/var/cache/apk"
 rm -f "$ROOTFS/var/log"/apk.log*
@@ -375,7 +637,8 @@ truncate -s "${ROOT_MB}M" "$ROOT_IMG"
 mke2fs -t ext4 -O ^metadata_csum -F -q -L pmOS_root -i 8192 -U "$ROOT_UUID" -d "$ROOTFS" "$ROOT_IMG"
 e2fsck -fn "$BOOT_IMG"
 e2fsck -fn "$ROOT_IMG"
-STAGE=$(mktemp -d /images/.minimal.XXXXXX)
+audit_root_overlay "$ROOT_IMG"
+STAGE=$(mktemp -d "$DEST/.minimal.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT HUP INT TERM
 RAW_IMG="$STAGE/minibanana-os-nokia-argon.img"
 truncate -s "$((1 + BOOT_MB + ROOT_MB))M" "$RAW_IMG"
@@ -390,6 +653,94 @@ dd if="$BOOT_IMG" of="$RAW_IMG" bs=1M seek=1 conv=notrunc,sparse status=none
 dd if="$ROOT_IMG" of="$RAW_IMG" bs=1M seek=$((1 + BOOT_MB)) conv=notrunc,sparse status=none
 sfdisk --verify "$RAW_IMG"
 cp /tmp/minimal-saved-boot/boot.img "$STAGE/boot-minibanana-os-nokia-argon.img"
+chmod 600 "$STAGE/"*.img
 chown "$HOST_UID:$HOST_GID" "$STAGE/"*.img
-mv "$STAGE/"*.img /images/
-ls -lh /images/minibanana-os-nokia-argon.img /images/boot-minibanana-os-nokia-argon.img
+if [ -n "$payload" ]; then
+  # Verify assembled partitions byte-for-byte and extract the actual rootfs
+  # module tree and boot files from ext filesystems for an independent check.
+  python3 - "$RAW_IMG" "$BOOT_IMG" "$ROOT_IMG" "$ROOTFS" "$payload" "$KVER" "$BOOT_UUID" "$ROOT_UUID" <<'PYIMAGE'
+from pathlib import Path
+import hashlib, re, struct, subprocess, sys, tempfile, uuid as uuidlib
+raw,boot,root,tree,payload=map(Path,sys.argv[1:6]); release,bu,ru=sys.argv[6:]
+def need(ok,msg):
+    if not ok: raise SystemExit('ERROR: '+msg)
+def digest(p):
+    with p.open('rb') as f: return hashlib.file_digest(f,'sha256').digest()
+def mod(p): return re.search(r'\.ko(?:\.(?:zst|xz|gz))?$',p.name) is not None
+with raw.open('rb') as f:
+    mbr=f.read(512); need(mbr[510:512]==b'\x55\xaa','Invalid MBR')
+    parts=[struct.unpack_from('<B3xB3xII',mbr,446+i*16) for i in range(4)]
+    need(parts[0][0]==128 and parts[1][0]==0 and parts[0][1]==parts[1][1]==0x83 and not any(mbr[478:510]),'Unexpected partition table')
+    end=2048
+    for part,image in zip(parts,[boot,root]):
+        _,_,start,count=part; size=image.stat().st_size
+        need(start==end and count*512==size,'Unexpected partition geometry')
+        f.seek(start*512); h=hashlib.sha256(); remain=size
+        while remain:
+            data=f.read(min(remain,1024*1024)); need(data,'Truncated partition'); h.update(data); remain-=len(data)
+        need(h.digest()==digest(image),'Assembled partition bytes differ'); end+=count
+    need(raw.stat().st_size==end*512,'Unexpected image length')
+for image,uuid in [(boot,bu),(root,ru)]:
+    with image.open('rb') as f:
+        f.seek(1024); superblock=f.read(120)
+    need(len(superblock)==120 and superblock[56:58]==b'\x53\xef' and str(uuidlib.UUID(bytes=superblock[104:120]))==uuid,'Ext partition superblock/UUID mismatch')
+with tempfile.TemporaryDirectory() as tmp:
+    dest=Path(tmp); modroot=(tree/'lib/modules'/release).resolve().relative_to(tree.resolve())
+    subprocess.run(['debugfs','-R',f'rdump /{modroot} {dest}',str(root)],check=True)
+    extracted=dest/release
+    expected={p.relative_to(payload/'modules').as_posix():digest(p) for p in (payload/'modules').rglob('*') if p.is_file() and mod(p)}
+    actual={p.relative_to(extracted).as_posix():digest(p) for p in extracted.rglob('*') if p.is_file() and mod(p)}
+    need(expected and actual==expected,'On-image module bytes or inventory mismatch')
+    for name in ['vmlinuz','System.map','config','boot.img','initramfs','extlinux/extlinux.conf'] + (['initramfs-extra'] if Path('/tmp/minimal-saved-boot/initramfs-extra').is_file() else []):
+        target=dest/Path(name).name
+        subprocess.run(['debugfs','-R',f'dump /{name} {target}',str(boot)],check=True)
+        need(digest(target)==digest(Path('/tmp/minimal-saved-boot')/name),'Boot filesystem file differs: '+name)
+    target=dest/'fstab'
+    subprocess.run(['debugfs','-R',f'dump /etc/fstab {target}',str(root)],check=True)
+    rows=target.read_text().splitlines()
+    need(any(l.split()[:2]==['UUID='+ru,'/'] for l in rows) and any(l.split()[:2]==['UUID='+bu,'/boot'] for l in rows),'Rootfs fstab UUID mismatch')
+print(f'PASS: assembled MBR, ext filesystems, UUIDs and {len(expected)} exact on-image modules.')
+PYIMAGE
+  printf 'boot_uuid=%s\nroot_uuid=%s\n' "$BOOT_UUID" "$ROOT_UUID" > "$STAGE/partition-uuids.txt"
+  (cd "$payload" && sha256sum vmlinuz System.map kernel-config "$DTB" installed-modules.sha256) > "$STAGE/kernel-payload.sha256"
+  chown "$HOST_UID:$HOST_GID" "$STAGE/kernel-payload.sha256"
+  mv "$STAGE/kernel-payload.sha256" "$DEST/"
+  chown "$HOST_UID:$HOST_GID" "$STAGE/partition-uuids.txt"
+  mv "$STAGE/partition-uuids.txt" "$DEST/"
+fi
+mv "$STAGE/"*.img "$DEST/"
+ls -lh "$DEST/minibanana-os-nokia-argon.img" "$DEST/boot-minibanana-os-nokia-argon.img"
+# The second paired build must not see old boot or filesystem staging files.
+if [ -n "$payload" ]; then rm -rf /tmp/minimal-saved-boot "$BOOT_IMG" "$ROOT_IMG"; fi
+)
+
+if [ "$PAIR" = 0 ]; then
+  finish_image /images
+else
+  # One package resolution and common base. Only kernel/module/boot integration
+  # and UUIDs differ. Publish neither image until both have passed offline checks.
+  pair_stage=$(mktemp -d /images/.mss-pair.XXXXXXXX)
+  trap 'rm -rf "$pair_stage"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  BASE_PACKAGE_DIGEST=$(sha256sum "$ROOTFS/lib/apk/db/installed" | cut -d' ' -f1)
+  printf '%s\n' "$BASE_PACKAGE_DIGEST" > "$pair_stage/base-package-db.sha256"
+  for role in control experiment; do
+    echo "===== Building paired $role ROM ====="
+    ROOTFS=/rootfs-$role
+    mkdir "$ROOTFS" "$pair_stage/$role"
+    cp -a /rootfs/. "$ROOTFS/"
+    payload=/mss-payload/$role
+    install_pair_kernel "$payload"
+    assign_boot_uuids
+    finish_image "$pair_stage/$role" "$payload"
+    rm -rf "$ROOTFS"
+  done
+  [ "$(cat "$pair_stage/control/partition-uuids.txt" "$pair_stage/experiment/partition-uuids.txt" | cut -d= -f2 | sort -u | wc -l)" -eq 4 ] || { echo 'Duplicate partition UUIDs' >&2; exit 1; }
+  (cd "$pair_stage" && sha256sum base-package-db.sha256 control/* experiment/* > SHA256SUMS)
+  chown -R "$HOST_UID:$HOST_GID" "$pair_stage"
+  [ ! -e /images/roms ] || exit 1
+  mv "$pair_stage" /images/roms
+  echo 'PASS: both ROMs built from one rootfs; separate complete module trees and verified images.'
+fi
