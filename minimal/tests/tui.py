@@ -166,6 +166,15 @@ with tempfile.TemporaryDirectory() as tmp:
         send(b'\x1b'); expect('Modem [OFF]')
         assert (root/'log').read_text().count('ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub\n') == 3
         print('PASS: device status navigation, complete SHA-256 fingerprint and missing/malformed public key handling.')
+        send(b'7'); expect('Settings'); expect('About'); send(b'3'); expect('About'); expect('MiniBanana OS'); expect('Nokia 8110 4G'); expect('nokia-argon'); expect('Base version:')
+        # The normal binary reads the actual host metadata in this PTY.
+        version = pathlib.Path('/etc/os-release').read_text().splitlines()
+        version = next((x.split('=',1)[1].strip('"\'') for x in version if x.startswith('VERSION_ID=')), 'Unknown')
+        expect(version[:cols-1] if re.fullmatch(r'[A-Za-z0-9._-]{1,63}', version) else 'Unknown')
+        expect('Kernel:'); expect(os.uname().release[:cols-1])
+        for _ in range(18): send(b'\x1b[B'); time.sleep(.025)
+        expect('Linux and LK2nd.'); send(b'\x1b'); expect('Settings'); expect('About'); send(b'\x1b'); expect('Modem [OFF]')
+        print('PASS: About navigation, installed base version, running kernel and scrollable credits.')
         send(b'9'); expect('Power off'); send(b'\x1b'); expect('Modem [OFF]')
         send(b'9'); expect('Reboot to fastboot'); send(b'4'); expect('Cancel'); send(b'1'); expect('Modem [OFF]')
         assert 'minimal-reboot' not in (root/'log').read_text()
@@ -280,20 +289,49 @@ with tempfile.TemporaryDirectory() as tmp:
         def slide(closed, code=0):
             event(int(closed),code,5,fd=lid_write)
             event(0,0,0,fd=lid_write)
+        # Force a harmless pre-lock home redraw, as can happen on a clock tick.
+        (root/'notice').write_text('CALL\n')
+        expect('W72% C'); quiet(['LOCKED'])
+        assert b'Modem [OFF]' in buf, 'Expected pending pre-lock menu output'
         before = (root/'log').read_text()
         press(); light(0)
+        # Blanking is acknowledged by the brightness fixture. The unlocked
+        # menu flushed its redraw before processing the power event, but the
+        # PTY may still hold that output. Keep it in the full transcript and
+        # start a fresh observation window before injecting locked input.
+        while select.select([master], [], [], 0)[0]:
+            chunk = os.read(master, 8192)
+            buf.extend(chunk)
+            transcript.extend(chunk)
+        assert all(x not in buf for x in (b'Dial number', b'Add contact', b'Set PIN', b'[ LOCKED ]'))
+        buf.clear()
         send(b'1234567890\r\x03\x1b[A\x1b[B#*')
-        quiet(['Dial number','Add contact','Toggle modem?','Modem [OFF]'])
+        quiet(['Dial number','Add contact','Toggle modem?','Modem [OFF]','Set PIN','[ LOCKED ]'])
+        assert brightness.read_text().strip()=='0', 'Keypad input woke a blanked screen'
         assert (root/'log').read_text()==before
-        press(); light(120); expect('[ LOCKED ]'); expect('Set PIN (4-8)')
-        send(b'12a3\r'); expect('Use 4-8 digits')
-        send(b'123456789\r'); expect('Use 4-8 digits')
-        send(b'1234\r'); expect('Confirm PIN')
-        send(b'4321\r'); expect('PINs differ')
-        send(b'1234\r'); expect('Confirm PIN'); send(b'1234\r'); expect('Modem [OFF]',timeout=8)
+        press(); light(120); expect('Modem [OFF]')
+        assert not password_file.exists()
+        assert b'Set PIN' not in transcript and b'[ LOCKED ]' not in transcript
+        # Cover wake resumes the same submenu, even with a settings-only record.
+        send(b'7'); expect('Settings'); send(b'1'); expect('Set PIN'); send(b'4'); expect('5 seconds'); send(b'1'); expect('Timeout [5s]')
+        assert password_file.read_text()=='-\nv1 1 1 1 5\n'
+        slide(True); light(0); slide(True,10); light(120); expect('Set PIN'); expect('Timeout [5s]')
+        assert password_file.read_text()=='-\nv1 1 1 1 5\n'
+        slide(False); light(120)
+        send(b'4'); expect('10 seconds'); send(b'2'); expect('Timeout [10s]')
+        # PIN creation is explicit, through Settings only.
+        send(b'1'); expect('New PIN (4-8)'); send(b'12a3\r'); expect('Use 4-8 digits.')
+        send(b'\r'); expect('Set PIN'); send(b'1'); expect('New PIN (4-8)'); send(b'123456789\r'); expect('Use 4-8 digits.')
+        send(b'\r'); expect('Set PIN'); send(b'1'); expect('New PIN (4-8)'); send(b'1234\r'); expect('Confirm PIN'); send(b'4321\r'); expect('PINs differ.')
+        send(b'\r'); expect('Set PIN'); send(b'1'); expect('New PIN (4-8)'); send(b'1234\r'); expect('Confirm PIN'); send(b'1234\r'); expect('PIN saved.',timeout=8)
+        send(b'\r'); expect('Change PIN'); send(b'\x03'); expect('Modem [OFF]')
+        # After setup, the same power button must require the PIN.
+        press(); light(0); press(); light(120); expect('Enter PIN'); send(b'1234\r'); expect('Modem [OFF]',timeout=8)
+        print('PASS: no-PIN power and cover wake, settings-only record, explicit PIN setup and authenticated wake.')
         assert password_file.stat().st_mode & 0o777 == 0o600
         assert password_file.read_text().startswith('$6$rounds=100000$')
         assert password_file.read_text().splitlines()[1]=='v1 1 1 1 10'
+        slide(False,10)
         # Legacy hash-only password must be authenticated before PIN migration.
         legacy_hash = subprocess.check_output(['/bin/busybox','mkpasswd','-m','sha512','-S','rounds=100000$0123456789abcdef','-P','0'], input=b'legacytest123\n').decode()
         password_file.write_text(legacy_hash)

@@ -7,9 +7,10 @@ MiniBanana OS is an experimental, keypad-first Linux system for the Nokia 8110 4
 ## Features
 
 - Retro fullscreen terminal UI with pixel-style icons, softkeys and physical keypad navigation.
-- Configurable fullscreen TUI lock: short power press or keypad-cover closure blanks the backlight; opening the cover or pressing power wakes the lock screen. Settings > Lock screen offers a numeric 4–8 digit PIN, independent cover/power triggers and a locked-screen timeout (no default credential). This is not system-wide authentication.
+- Configurable fullscreen TUI lock: short power press or keypad-cover closure blanks the backlight; opening the cover or pressing power wakes the previous screen directly when no credential is configured, or the authentication screen when one is set. Settings > Lock screen offers optional numeric 4–8 digit PIN setup, independent cover/power triggers and a locked-screen timeout (no default credential). New PIN creation is restricted to Settings, except authenticated legacy-password migration. This is not system-wide authentication.
+- Settings > About shows the device, installed base version, running kernel and architecture, and upstream credits.
 - Multi-tap text entry, local contacts, phone and messaging interfaces, battery and numeric WLAN/primary-SIM reception in a dual-slot status header (unavailable and unverified VoLTE values are marked unknown).
-- Manual modem control: OFF at every boot; the modem menu exposes only Enable modem while off, and SIM selection, radio modes and operator selection while on.
+- Manual modem control: OFF at every boot; startup verifies ModemManager readiness and attempts rollback on failure or interruption; the minimal UIM startup skips upstream detached registration and redundant USB gadget setup; the modem menu exposes only Enable modem while off, and SIM selection, radio modes and operator selection while on.
 - Verbose command results use a compact 12-pixel Terminus font when supported; menus, lock screen and the root terminal retain their original fonts.
 - WLAN management, on-demand mobile hotspot, conditional WLAN repeating and IPv4 USB tethering.
 - Local Linux terminal and public-key-only root SSH over USB. Device status > SSH fingerprint shows the full ED25519 SHA-256 host-key fingerprint for verification without the phone terminal.
@@ -67,6 +68,7 @@ The normal installation workflow targets userdata only. Installing a ROM replace
 - USB SSH is key-only; the builder installs the owner's public key and the toolkit does not patch SSH configuration.
 - Physical access grants access to the local root terminal; the TUI PIN is not a system-wide access control.
 - Factory modem storage remains read-only through the RMTFS configuration.
+- A physical SIM initialization test reproduced a GSM modem firmware crash; suppressing the detached startup worker addresses the observed service lifecycle defect, not the firmware fault. Automatic carrier registration after this change is unverified.
 - Cellular and sharing services are disabled at boot. SIM registration, calls and audio, SMS, mobile data, live sharing and the new image's physical boot and rendering still require hardware verification.
 - This is an experimental system, not a validated daily-use or recovery OS. Do not depend on it for essential or emergency communication.
 

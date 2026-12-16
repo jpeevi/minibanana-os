@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <sys/random.h>
 #include <sys/wait.h>
+#include <sys/utsname.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -423,6 +424,24 @@ static void lock_screen(int trigger) {
     readword(statepath,input,sizeof input);int numeric=!strcmp(input,"123");
     int configured=load_hash(hash),phase=0,migrating=0,redraw=1,blank_failed=0,esc=0;size_t len=0;
     const char *message="";long long deadline=lock_deadline();
+    /* No credential: blank only, then resume the same UI on wake.
+     * A missing PIN is not an invitation to create one outside Settings.
+     * Invalid credential records still take the authenticated/error path. */
+    if(configured==0){
+        tcflush(0,TCIFLUSH);
+        if((trigger==POWER||trigger==LID_CLOSE)&&display_off()){
+            while(!stopping&&!ended&&dark){
+                int c=readbyte(-1);
+                if(c==END){ended=1;break;}
+                if(c==POWER||(c==LID_OPEN&&lock_options.cover)||
+                   (!lock_wake_event(c)&&c!=TICK&&power_fd<0&&(!lock_options.cover||lid_fd<0)))
+                    display_on();
+            }
+        }
+        tcflush(0,TCIFLUSH);
+        if(resume_compact&&!ended&&!stopping)compact_on();
+        return;
+    }
     mode(1);tcflush(0,TCIFLUSH);
     if(trigger==POWER||trigger==LID_CLOSE)blank_failed=!display_off();
     while(!stopping&&!ended){
@@ -431,7 +450,7 @@ static void lock_screen(int trigger) {
             char clock[12]="--:--",date[32]="";time_t now=time(NULL);struct tm *tm=localtime(&now);
             if(tm){strftime(clock,sizeof clock,"%H:%M",tm);strftime(date,sizeof date,"%a, %d %b",tm);}
             bar(sim_header,"Unlock","Clear");centered(5,clock);centered(6,date);centered(7,"[ LOCKED ]");
-            centered(8,configured<0?"Credential file error":pin?(configured&&!migrating?"Enter PIN":phase?"Confirm PIN":"Set PIN (4-8)"):"Enter old password");
+            centered(8,configured<0?"Credential file error":pin?(!migrating?"Enter PIN":phase?"Confirm PIN":"Set PIN (4-8)"):"Enter old password");
             memset(mask,'*',len);mask[len]=0;centered(9,mask);
             if(rows>=14){centered(10,monotonic_ms()<retry_at?"Wait 5 seconds":message);centered(rows-2,blank_failed?"Backlight unavailable":pin?"Digits / Clear: Esc":"# Mode / Clear: Esc");}
             fflush(stdout);redraw=0;
@@ -459,7 +478,7 @@ static void lock_screen(int trigger) {
         if(c==127||c==8){if(len)password[--len]=0;continue;}
         if(c=='\r'||c=='\n'||c=='\t'){
             if(configured<0||monotonic_ms()<retry_at){wipe(password,sizeof password);len=0;continue;}
-            if(configured&&!migrating){
+            if(!migrating){
                 if(valid_secret(password,pin)&&verify_password(password,hash)){
                     retry_at=0;if(pin)break;
                     /* Authenticate the old password before requiring a new PIN. */
@@ -683,9 +702,35 @@ static void lock_settings(void) {
         wipe(h,sizeof h);if(i<0)return;
     }
 }
+/* The builder preserves the base VERSION_ID; there is no separate
+ * MiniBanana release number. Read it as data, never source os-release. */
+static void base_version(char *out,size_t cap) {
+    FILE *f=fopen("/etc/os-release","r");char linebuf[256];
+    if(!f)return;
+    while(fgets(linebuf,sizeof linebuf,f)){
+        if(strncmp(linebuf,"VERSION_ID=",11))continue;
+        char *v=linebuf+11;size_t n=strcspn(v,"\r\n");
+        if(!v[n]&&!feof(f))break;
+        v[n]=0;
+        if(n>=2&&(*v=='"'||*v=='\'')&&v[n-1]==*v){v++;n-=2;v[n]=0;}
+        if(n&&n<cap&&strspn(v,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")==n)
+            memcpy(out,v,n+1);
+        break;
+    }
+    fclose(f);
+}
+static void about(void) {
+    char version[64]="Unknown",out[512];struct utsname u;
+    base_version(version,sizeof version);
+    int known=uname(&u)==0;
+    snprintf(out,sizeof out,"MiniBanana OS\nExperimental Linux\nNokia 8110 4G\nnokia-argon\nBase version:\n%s\nKernel:\n%s\nArchitecture: %s\nBased on Bananarchy\nby Luxferre\nThanks to Alpine Linux,\npostmarketOS/Nura,\nLinux and LK2nd.",
+        version,known?u.release:"Unknown",known?u.machine:"Unknown");
+    viewer("About",out,0);
+}
 static void settings(void) {
-    const char *a[]={"Lock screen","Keypad help"};
-    while(!gohome&&!ended){int i=menu("Settings",a,2,"*",0);if(i<0)return;
+    const char *a[]={"Lock screen","Keypad help","About"};
+    while(!gohome&&!ended){int i=menu("Settings",a,COUNT(a),"*",0);if(i<0)return;
+        if(i==2){about();continue;}
         if(i==1){viewer("Keypad help","D-pad: move / OK\nLeft softkey: select\nRight softkey: back\nCall key: home\n# switches abc/ABC/123/Abc\nDown deletes in editor\nUp: symbols in editor\n1 punctuation, * asterisk\n0 back in menus\nTerminal: exit returns",0);continue;}
         lock_settings();
     }

@@ -12,7 +12,7 @@ state() {
     done
     printf 'unknown\n'
 }
-status() {
+stack_status() {
     s=$(state)
     if [ "$s" = running ]; then
         for svc in $services; do if ! running "$svc"; then echo PARTIAL; return; fi; done
@@ -23,6 +23,35 @@ status() {
     elif [ "$s" = unknown ]; then echo UNKNOWN
     else echo PARTIAL
     fi
+}
+# An exported, responsive modem is sufficient; SIM unlock, radio enable and
+# carrier registration are separate operations. Never query an OFF stack.
+modem_ready() {
+    listing=$(LC_ALL=C timeout -k 1 4 mmcli -L --timeout=3 2>/dev/null) || return 1
+    ids=$(printf '%s\n' "$listing" | sed -n 's|^[[:space:]]*/org/freedesktop/ModemManager1/Modem/\([0-9][0-9]*\)\([[:space:]].*\)\{0,1\}$|\1|p')
+    set -- $ids
+    [ "$#" -eq 1 ] || return 1
+    details=$(LC_ALL=C timeout -k 1 4 mmcli -m "$1" -K --timeout=3 2>/dev/null) || return 1
+    # A locked or disabled radio is still a usable ModemManager object.
+    reported=$(printf '%s\n' "$details" | sed -n 's/^modem\.generic\.state[[:space:]]*:[[:space:]]*//p')
+    case "$reported" in
+        locked|disabled|disabling|enabling|enabled|searching|registered|disconnecting|connecting|connected) return 0;;
+        *) return 1;;
+    esac
+}
+status() {
+    result=$(stack_status)
+    if [ "$result" = ON ] && ! modem_ready; then result=PARTIAL; fi
+    printf '%s\n' "$result"
+}
+wait_ready() {
+    attempt=0
+    while [ "$attempt" -lt 10 ]; do
+        [ "$(stack_status)" = ON ] && modem_ready && return 0
+        attempt=$((attempt+1))
+        [ "$attempt" -ge 10 ] || sleep 1
+    done
+    return 1
 }
 stop_stack() {
     # Reverse dependency order. Stop if a dependent service refuses to stop.
@@ -43,7 +72,26 @@ case "$cmd" in status) status; exit;; on|off|toggle) ;; *) echo 'Usage: minimal-
 # Serialize physical-menu and SSH requests. Lock is cleared on reboot.
 lock=${MINIMAL_MODEM_LOCK:-/run/minimal-modem.lock}
 mkdir "$lock" 2>/dev/null || { echo 'Modem operation already active (or stale lock).' >&2; exit 1; }
-trap 'rmdir "$lock"' EXIT
+starting=0
+finish() {
+    rc=$?
+    trap - EXIT
+    # Finish rollback before another caller can acquire the operation lock.
+    # Repeated interrupts must not abort rollback midway through dependencies.
+    trap '' INT TERM HUP
+    if [ "$starting" -eq 1 ]; then
+        echo 'Startup incomplete. Stopping cellular services...' >&2
+        if ! stop_stack || ! wait_state offline || [ "$(stack_status)" != OFF ]; then
+            echo 'Modem rollback not verified; check status and retry modem off.' >&2
+            [ "$rc" -ne 0 ] || rc=1
+        else
+            echo 'Modem rollback verified: OFF.' >&2
+        fi
+    fi
+    rmdir "$lock" || { [ "$rc" -ne 0 ] || rc=1; }
+    exit "$rc"
+}
+trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 if [ "$cmd" = toggle ]; then
@@ -52,18 +100,20 @@ fi
 case "$cmd" in
 on)
     if [ "$(status)" = ON ]; then echo 'Modem already on.'; exit 0; fi
+    starting=1
     echo 'Starting cellular services...'
     for svc in $services; do
         if ! rc-service "$svc" start; then
-            echo "Failed: $svc. Stopping stack." >&2
-            stop_stack || :; exit 1
+            echo "Failed: $svc." >&2
+            exit 1
         fi
     done
-    if ! wait_state running || [ "$(status)" != ON ]; then
-        echo 'Modem did not reach running state. Stopping stack.' >&2
-        stop_stack || :; exit 1
+    if ! wait_state running || ! wait_ready; then
+        echo 'ModemManager readiness not verified.' >&2
+        exit 1
     fi
-    echo 'Modem ON (registration pending).';;
+    starting=0
+    echo 'Modem ON (registration not verified).';;
 off)
     echo 'Stopping cellular services...'
     if ! stop_stack || ! wait_state offline || [ "$(status)" != OFF ]; then

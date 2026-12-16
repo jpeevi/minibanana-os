@@ -79,6 +79,16 @@ sed -i '/^start() {/a\  mkdir -p /run/msm-firmware-loader || return 1' "$ROOTFS/
 grep -Fq 'mkdir -p /run/msm-firmware-loader' "$ROOTFS/etc/init.d/msm-firmware-loader"
 # Protect factory NV data exactly as in the verified minimal boot.
 printf '\nrmtfs_avoid_writing="true"\n' >> "$ROOTFS/etc/conf.d/rmtfs"
+# MiniBanana UIM startup: keep cellular and USB lifecycle ownership separate.
+# The inherited helper sources this configuration itself. Preserve foreground
+# provisioning, but never spawn its detached registration worker during boot.
+cat >> "$ROOTFS/etc/conf.d/msm-modem-uim-selection" <<'UIMEOF'
+
+# MiniBanana OS: minimal-modem owns cellular services; USB is independent.
+export BANANARCHY_SKIP_BG_REGISTER=1
+export BANANARCHY_SKIP_USB_GADGET=1
+UIMEOF
+# End MiniBanana UIM startup.
 # Keep errors visible during modem bring-up.
 printf '%s\n' 'modemmanager_opts="--log-level=INFO"' > "$ROOTFS/etc/conf.d/modemmanager"
 

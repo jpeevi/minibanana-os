@@ -17,11 +17,18 @@ cat > "$TMP/bin/mmcli" <<'MOCK'
 #!/bin/sh
 printf 'mmcli %s\n' "$*" >> "$LOG"
 case "$*" in
-  '-L') case ${MOCK_MODEM:-one} in
+  '-L'|'-L --timeout=3')
+    if [ "${MOCK_QUERY_HANG:-0}" = 1 ]; then exec /bin/sleep 60; fi
+    case ${MOCK_MODEM:-one} in
+    error) exit 1;;
+    late) if [ ! -f "$MOCK_READY_MARK" ]; then touch "$MOCK_READY_MARK"; echo 'No modems were found'; else echo ' /org/freedesktop/ModemManager1/Modem/7 [QCOM] 0'; fi;;
     none) echo 'No modems were found';;
     two) printf ' /org/freedesktop/ModemManager1/Modem/7 [QCOM] 0\n /org/freedesktop/ModemManager1/Modem/8 [QCOM] 0\n';;
     *) echo ' /org/freedesktop/ModemManager1/Modem/7 [QCOM] 0';;
   esac;;
+  '-m 7 -K --timeout=3')
+    [ "${MOCK_DETAIL_FAIL:-0}" = 0 ] || exit 1
+    printf 'modem.generic.state : %s\n' "${MOCK_MM_STATE:-disabled}";;
   *--voice-create-call=*) echo 'Successfully created new call: /org/freedesktop/ModemManager1/Call/4';;
   *--messaging-create-sms=*) echo 'Successfully created new SMS: /org/freedesktop/ModemManager1/SMS/9';;
   '-o 4 --start') [ "${MOCK_CALL_FAIL:-0}" = 0 ];;
@@ -74,10 +81,12 @@ status) test -f "$MOCK_SERVICES/$1";;
 start|stop)
     printf 'service %s %s\n' "$1" "$2" >> "$LOG"
     if [ "$1:$2" = "${MOCK_FAIL:-}" ]; then exit 1; fi
+    if [ "$2" = stop ] && [ "${MOCK_VERIFY_LOCK:-0}" = 1 ]; then [ -d "$MINIMAL_MODEM_LOCK" ] || exit 1; fi
     if [ "$2" = start ]; then touch "$MOCK_SERVICES/$1"; else rm -f "$MOCK_SERVICES/$1"; fi
     if [ "$1" = rmtfs ]; then
         if [ "$2" = start ]; then echo running; else echo offline; fi > "$MINIMAL_REMOTEPROC_ROOT/remoteproc0/state"
-    fi;;
+    fi
+    if [ "$1:$2" = modemmanager:start ] && [ -n "${MOCK_INTERRUPT:-}" ]; then kill -s "$MOCK_INTERRUPT" "$PPID"; fi;;
 *) exit 1;;
 esac
 MOCK
@@ -106,7 +115,10 @@ service msm-modem-uim-selection stop
 service msm8909-modem-wwan-port stop
 service rmtfs stop
 ORDER
-cmp "$LOG" "$TMP/order"
+grep '^service ' "$LOG" > "$TMP/actual-order"
+cmp "$TMP/actual-order" "$TMP/order"
+grep -Fxq 'mmcli -L --timeout=3' "$LOG"
+grep -Fxq 'mmcli -m 7 -K --timeout=3' "$LOG"
 # New CLI dispatch, off-state guard and propagation of modem rejection.
 : > "$LOG"
 if phone sim select 1 || network mode 2g4g || network scan-list; then exit 1; fi
@@ -124,6 +136,52 @@ printf 'PASS: primary SIM selection, combined radio mode, scan dispatch, offline
 [ "$(cat "$MINIMAL_REMOTEPROC_ROOT/remoteproc1/state")" = running ]
 if MOCK_FAIL=modemmanager:start minimal-modem on; then echo 'Start failure swallowed' >&2; exit 1; fi
 [ "$(minimal-modem status)" = OFF ]
+# Accelerate readiness retries; the actual query timeout is also exercised.
+cat > "$TMP/bin/sleep" <<'MOCK'
+#!/bin/sh
+exit 0
+MOCK
+chmod +x "$TMP/bin/sleep"
+export MOCK_READY_MARK="$TMP/modem-ready"
+: > "$LOG"
+MOCK_MODEM=late minimal-modem on
+[ "$(grep -Fxc 'mmcli -L --timeout=3' "$LOG")" -eq 2 ]
+[ "$(minimal-modem status)" = ON ]
+[ "$(MOCK_MM_STATE=locked minimal-modem status)" = ON ]
+[ "$(MOCK_MODEM=none minimal-modem status)" = PARTIAL ]
+[ "$(MOCK_MODEM=two minimal-modem status)" = PARTIAL ]
+[ "$(MOCK_MM_STATE=failed minimal-modem status)" = PARTIAL ]
+[ "$(MOCK_MM_STATE=initializing minimal-modem status)" = PARTIAL ]
+[ "$(MOCK_DETAIL_FAIL=1 minimal-modem status)" = PARTIAL ]
+[ "$(MOCK_QUERY_HANG=1 minimal-modem status)" = PARTIAL ]
+minimal-modem off
+for condition in none two error; do
+    : > "$LOG"
+    if MOCK_MODEM="$condition" MOCK_VERIFY_LOCK=1 minimal-modem on > "$TMP/ready-output" 2>&1; then echo 'Unready modem accepted' >&2; exit 1; fi
+    grep -Fq 'ModemManager readiness not verified' "$TMP/ready-output"
+    grep -Fq 'Modem rollback verified: OFF' "$TMP/ready-output"
+    [ "$(grep -Fxc 'mmcli -L --timeout=3' "$LOG")" -eq 10 ]
+    [ "$(minimal-modem status)" = OFF ]
+    [ ! -e "$MINIMAL_MODEM_LOCK" ]
+done
+if MOCK_DETAIL_FAIL=1 minimal-modem on > "$TMP/ready-output" 2>&1; then exit 1; fi
+[ "$(minimal-modem status)" = OFF ]
+if MOCK_MM_STATE=failed MOCK_FAIL=modemmanager:stop minimal-modem on > "$TMP/ready-output" 2>&1; then exit 1; fi
+grep -Fq 'Modem rollback not verified' "$TMP/ready-output"
+[ "$(minimal-modem status)" = PARTIAL ]
+[ -e "$MOCK_SERVICES/rmtfs" ]
+[ ! -e "$MINIMAL_MODEM_LOCK" ]
+minimal-modem off
+for sig in INT TERM HUP; do
+    rc=0
+    MOCK_INTERRUPT="$sig" MOCK_VERIFY_LOCK=1 minimal-modem on > "$TMP/interrupt-output" 2>&1 || rc=$?
+    case "$sig" in INT) [ "$rc" -eq 130 ];; *) [ "$rc" -eq 143 ];; esac
+    grep -Fq 'Modem rollback verified: OFF' "$TMP/interrupt-output"
+    [ "$(minimal-modem status)" = OFF ]
+    [ ! -e "$MINIMAL_MODEM_LOCK" ]
+done
+rm "$TMP/bin/sleep"
+printf 'PASS: modem readiness retries, absent/ambiguous/unresponsive/failed modem, reverse rollback, rollback failure, INT/TERM/HUP and lock retention.\n'
 minimal-modem on
 if MOCK_FAIL=modemmanager:stop minimal-modem off; then echo 'Stop failure swallowed' >&2; exit 1; fi
 [ "$(minimal-modem status)" = PARTIAL ]
@@ -144,7 +202,12 @@ grep -Fxq 'mode -USR2 minimal-keypad' "$LOG"
 grep -Fxq 'mode -USR1 minimal-keypad' "$LOG"
 contacts find 'Alice Example' | grep -Fq '12345'
 [ "$(minimal-modem status)" = OFF ]
-! grep -q '^mmcli ' "$LOG"
+# The fallback menu may query readiness while ON, but never cellular commands
+# while OFF or registration/telephony merely to display readiness.
+if grep '^mmcli ' "$LOG" | grep -vE '^mmcli (-L --timeout=3|-m 7 -K --timeout=3)$'; then exit 1; fi
+: > "$LOG"
+[ "$(minimal-modem status)" = OFF ]
+[ ! -s "$LOG" ]
 # Missing remoteproc is not silently reported as OFF.
 mv "$MINIMAL_REMOTEPROC_ROOT/remoteproc0" "$TMP/removed-remoteproc"
 [ "$(minimal-modem status)" = UNKNOWN ]
@@ -167,6 +230,52 @@ for svc in rmtfs msm8909-modem-wwan-port msm-modem-uim-selection modemmanager q6
     [ -z "$(find "$ROOTFS/etc/runlevels" -name "$svc" -print)" ]
 done
 printf 'PASS: modem off-by-default runlevels, start/stop order, failures, lock, menu navigation, keypad modes and Wi-Fi command.\n'
+
+# Exercise the actual builder UIM configuration and upstream boot dispatch.
+# Only the configuration loader and boot branch are executed; all hardware,
+# USB and registration functions are replaced with isolated trace stubs.
+ROOTFS="$TMP/uim-rootfs"; export ROOTFS
+mkdir -p "$ROOTFS/etc/conf.d"
+UIM_CONF="$ROOTFS/etc/conf.d/msm-modem-uim-selection"
+UIM_HELPER="$BASE/overlay/rootfs/usr/libexec/msm-modem-uim-selection"
+cp "$BASE/overlay/rootfs/etc/conf.d/msm-modem-uim-selection" "$UIM_CONF"
+# Preserve existing preferences, including non-default values.
+printf '%s\n' 'sim_wait_time=11' 'preferred_sim_slot=2' >> "$UIM_CONF"
+cp "$UIM_CONF" "$TMP/uim-upstream.conf"
+sed -n '/^# MiniBanana UIM startup:/,/^# End MiniBanana UIM startup\./p' "$BASE/scripts/build-minimal-container.sh" > "$TMP/uim-config.sh"
+sh "$TMP/uim-config.sh"
+# Use the real config loader and boot dispatch; no upstream helper functions
+# that could access devices are included in this executable fixture.
+sed -n '/^#!\//,/^QMICLI_MODEM=""$/p' "$UIM_HELPER" > "$TMP/uim-boot.sh"
+cat >> "$TMP/uim-boot.sh" <<'MOCK'
+modprobe() { printf 'module %s\n' "$*" >> "$UIM_TRACE"; }
+cat() {
+    [ "$*" = /sys/devices/soc0/machine ] || return 1
+    printf '%s\n' MSM8905
+}
+is_cellular_blocked() { return 1; }
+ensure_usb_network_gadget() { echo usb >> "$UIM_TRACE"; }
+provision_slot() { printf 'provision %s wait=%s\n' "$*" "$SIM_WAIT_TIME" >> "$UIM_TRACE"; }
+spawn_enable_and_register() { printf 'register %s\n' "$*" >> "$UIM_TRACE"; }
+MOCK
+sed -n '/^cmd="${1:-boot}"$/,/^  status)/{ /^  status)/d; p; }' "$UIM_HELPER" >> "$TMP/uim-boot.sh"
+printf '%s\n' esac >> "$TMP/uim-boot.sh"
+sh -n "$TMP/uim-boot.sh"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$TMP/bin/systemd-notify"
+chmod +x "$TMP/bin/systemd-notify"
+# Negative control: unmodified upstream configuration retains both actions.
+# Explicit zero values make the tests independent of the host environment.
+export UIM_TRACE="$TMP/uim-trace"
+BANANARCHY_UIM_CONF_FILE="$TMP/uim-upstream.conf" BANANARCHY_SKIP_BG_REGISTER=0 BANANARCHY_SKIP_USB_GADGET=0 sh "$TMP/uim-boot.sh" boot
+printf '%s\n' 'module rpmsg_wwan_ctrl' usb 'provision 2 10 wait=11' 'register 2 0' > "$TMP/uim-expected"
+cmp "$TMP/uim-expected" "$UIM_TRACE"
+# Minimal image configuration must override inherited defaults, preserving
+# SIM slot/wait settings and the foreground provisioning call.
+: > "$UIM_TRACE"
+BANANARCHY_UIM_CONF_FILE="$UIM_CONF" BANANARCHY_SKIP_BG_REGISTER=0 BANANARCHY_SKIP_USB_GADGET=0 sh "$TMP/uim-boot.sh" boot
+printf '%s\n' 'module rpmsg_wwan_ctrl' 'provision 2 10 wait=11' > "$TMP/uim-expected"
+cmp "$TMP/uim-expected" "$UIM_TRACE"
+printf 'PASS: minimal UIM boot preserves foreground provisioning and skips detached registration and USB setup (mocked).\n'
 
 # Exercise the actual builder identity fragment against base release layouts.
 sed -n '/^# MiniBanana identity:/,/^# End MiniBanana identity/p' "$BASE/scripts/build-minimal-container.sh" > "$TMP/identity.sh"
